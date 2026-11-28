@@ -46,8 +46,8 @@ struct LuminaSurface {
 struct LuminaInstance {
     uint surface_base;
     uint material_base;
-    uint _pad0;
-    uint _pad1;
+    uint color_rg;   // a MultiMesh instance's colour as packHalf2x16 pairs, white otherwise; it multiplies the
+    uint color_ba;   // vertex colour, as Godot's shaders do
 };
 
 struct LuminaMaterial {
@@ -118,7 +118,8 @@ LuminaScenePoint lumina_scene_point(uint instance_index, uint geometry, uint pri
     LuminaScenePoint point;
     point.material = u_scene_instance_materials.data[instance.material_base + surface.material_slot];
     point.uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;
-    point.color = unpackUnorm4x8(a0.z) * w.x + unpackUnorm4x8(a1.z) * w.y + unpackUnorm4x8(a2.z) * w.z;
+    point.color = (unpackUnorm4x8(a0.z) * w.x + unpackUnorm4x8(a1.z) * w.y + unpackUnorm4x8(a2.z) * w.z) *
+        vec4(unpackHalf2x16(instance.color_rg), unpackHalf2x16(instance.color_ba));
     // Godot's front faces are clockwise seen from the front, so with p2 first this points out of the front. A mirroring
     // transform flips the world-space winding, while facing is decided in object space.
     vec3 n = cross(p2 - p0, p1 - p0) * sign(determinant(mat3(object_to_world)));

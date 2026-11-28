@@ -4,15 +4,17 @@ extends SceneTree
 #
 # Lumina's "Ray-Traced Albedo" debug view traces one camera ray per pixel through the mirror and writes the albedo
 # it hits, so it must match Godot's own unshaded view of the same scene pixel for pixel. That covers what the mirror
-# holds (meshes, transforms, UVs, textures, colours, materials and their overrides, culling, alpha scissor) and what
-# it leaves out (hidden and shadow-only meshes). Meshes with gi_mode disabled are left out of the mirror on purpose:
-# where the unshaded view draws one, the ray-traced view keeps Godot's lit pixel instead of writing its albedo.
+# holds (meshes, MultiMesh instances and their colours, transforms, UVs, textures, colours, materials and their
+# overrides, culling, alpha scissor) and what it leaves out (hidden and shadow-only meshes). Meshes with gi_mode
+# disabled are left out of the mirror on purpose: where the unshaded view draws one, the ray-traced view keeps
+# Godot's lit pixel instead of writing its albedo.
 #
-# Phase A captures both views of the scene as built. Phase B moves and resizes the box, frees the sphere, and adds a
-# cylinder and a dense sphere big enough to make the mirror grow its buffers while the other meshes are live, then
-# captures both again: the mirror has to follow the scene tree. Phase C leaves the effect off long enough for the
-# mirror to release everything, turns it back on and compares with phase B's unshaded capture: the mirror has to
-# start again from nothing.
+# Phase A captures both views of the scene as built. Phase B moves and resizes the box, frees the sphere, adds a
+# cylinder and a dense sphere big enough to make the mirror grow its buffers while the other meshes are live, and
+# moves, recolours and hides MultiMesh instances, then captures both again: the mirror has to follow the scene tree.
+# Phase C changes nothing but MultiMesh instances, so only the instances' own change can make the mirror rebuild its
+# TLAS. Phase D leaves the effect off long enough for the mirror to release everything, turns it back on and compares
+# with phase C's unshaded capture: the mirror has to start again from nothing.
 
 const SIZE := Vector2i(640, 360)
 const SETTLE_FRAMES := 8
@@ -21,7 +23,7 @@ const MAX_MISMATCH := 0.0003    # share of compared pixels allowed to differ (si
 const SPOT_TOLERANCE := 4
 const IDLE_FRAMES := 150        # more than LuminaSceneMirror::kIdleFramesBeforeRelease (120)
 
-enum Step { SETTLE_RT_A, SETTLE_UNSHADED_A, SETTLE_RT_B, SETTLE_UNSHADED_B, IDLE, SETTLE_RT_C }
+enum Step { SETTLE_RT_A, SETTLE_UNSHADED_A, SETTLE_RT_B, SETTLE_UNSHADED_B, SETTLE_RT_C, SETTLE_UNSHADED_C, IDLE, SETTLE_RT_D }
 
 var failures := 0
 var step := Step.SETTLE_RT_A
@@ -31,9 +33,10 @@ var camera: Camera3D
 var box: MeshInstance3D
 var sphere: MeshInstance3D
 var gi_disabled: MeshInstance3D
+var multimesh: MultiMesh
 var sphere_pixel: Vector2i
 var ray_traced: Image
-var unshaded_b: Image
+var unshaded_latest: Image
 
 
 func _initialize() -> void:
@@ -66,14 +69,23 @@ func _process(_delta: float) -> bool:
 		_show_unshaded(true)
 		_next(Step.SETTLE_UNSHADED_B)
 	elif step == Step.SETTLE_UNSHADED_B and frames >= SETTLE_FRAMES:
-		unshaded_b = _capture()
-		_compare("B", ray_traced, unshaded_b)
-		_next(Step.IDLE)
-	elif step == Step.IDLE and frames >= IDLE_FRAMES:
+		_compare("B", ray_traced, _capture())
+		_change_multimesh_only()
 		_show_unshaded(false)
 		_next(Step.SETTLE_RT_C)
 	elif step == Step.SETTLE_RT_C and frames >= SETTLE_FRAMES:
-		_compare("C", _capture(), unshaded_b)
+		ray_traced = _capture()
+		_show_unshaded(true)
+		_next(Step.SETTLE_UNSHADED_C)
+	elif step == Step.SETTLE_UNSHADED_C and frames >= SETTLE_FRAMES:
+		unshaded_latest = _capture()
+		_compare("C", ray_traced, unshaded_latest)
+		_next(Step.IDLE)
+	elif step == Step.IDLE and frames >= IDLE_FRAMES:
+		_show_unshaded(false)
+		_next(Step.SETTLE_RT_D)
+	elif step == Step.SETTLE_RT_D and frames >= SETTLE_FRAMES:
+		_compare("D", _capture(), unshaded_latest)
 		print("SCENE_MIRROR_TEST: ", "PASS" if failures == 0 else "FAIL")
 		quit(0 if failures == 0 else 1)
 	return false
@@ -157,6 +169,36 @@ func _build_scene() -> void:
 	gi_disabled.scale = Vector3(0.6, 0.6, 0.6)
 	gi_disabled.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 
+	# Three boxes in a MultiMesh, coloured per instance through a material that takes the vertex colour as albedo.
+	# The buffer is set in one go, as a MultiMesh loaded from a scene file has it. A second node draws the same
+	# MultiMesh with an override material that ignores vertex colour, so the instance colours must not show there.
+	var instance_box := BoxMesh.new()
+	instance_box.size = Vector3(0.4, 0.4, 0.4)
+	var tinted := _color_material(Color.WHITE)
+	tinted.vertex_color_use_as_albedo = true
+	instance_box.material = tinted
+	multimesh = MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_colors = true
+	multimesh.use_custom_data = true   # read by no material here; it widens each instance's record in the buffer
+	multimesh.mesh = instance_box
+	multimesh.instance_count = 3
+	var stretched := Basis(Vector3.UP, deg_to_rad(30.0)).scaled(Vector3(1.0, 1.5, 1.0))
+	multimesh.buffer = _multimesh_buffer(
+			[Transform3D(stretched, Vector3(-0.9, 0.3, 0.0)), Transform3D(Basis(), Vector3(0.0, 0.2, 0.0)),
+					Transform3D(Basis(), Vector3(0.9, 0.2, 0.0))],
+			[Color(0.9, 0.2, 0.2), Color(0.2, 0.9, 0.3), Color(0.95, 0.85, 0.1)])
+	var tinted_boxes := MultiMeshInstance3D.new()
+	tinted_boxes.multimesh = multimesh
+	tinted_boxes.position = Vector3(-0.2, 0.0, 2.8)
+	tinted_boxes.rotation_degrees.y = 15.0
+	root.add_child(tinted_boxes)
+	var plain_boxes := MultiMeshInstance3D.new()
+	plain_boxes.multimesh = multimesh
+	plain_boxes.material_override = _color_material(Color(0.3, 0.3, 0.8))
+	plain_boxes.position = Vector3(2.2, 0.0, 3.2)
+	root.add_child(plain_boxes)
+
 
 func _change_scene() -> void:
 	box.position = Vector3(-1.5, 0.6, 1.0)
@@ -171,6 +213,17 @@ func _change_scene() -> void:
 	dense.radial_segments = 256
 	dense.rings = 128
 	_add_mesh(dense, Vector3(-2.8, 0.5, -1.5), _color_material(Color(0.6, 0.4, 0.8)))
+	# The mirror reads the MultiMesh every frame: a moved instance, a new colour, and the last instance not drawn.
+	multimesh.set_instance_transform(0, Transform3D(Basis(), Vector3(-0.9, 0.2, 0.5)))
+	multimesh.set_instance_color(1, Color(0.1, 0.7, 0.9))
+	multimesh.visible_instance_count = 2
+
+
+# Only MultiMesh instances change: no mesh is added or freed, so the instances alone have to make the mirror rebuild.
+func _change_multimesh_only() -> void:
+	multimesh.set_instance_transform(2, Transform3D(Basis(Vector3.UP, deg_to_rad(45.0)), Vector3(1.0, 0.2, 0.6)))
+	multimesh.set_instance_color(0, Color(0.95, 0.5, 0.1))
+	multimesh.visible_instance_count = 3
 
 
 func _add_mesh(mesh: Mesh, position: Vector3, material: Material) -> MeshInstance3D:
@@ -187,6 +240,19 @@ func _color_material(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = color
 	return material
+
+
+# Godot's MultiMesh buffer for 3D transforms with colours and custom data: each row of the basis followed by that
+# component of the origin, then the colour, then the custom data.
+func _multimesh_buffer(transforms: Array[Transform3D], colors: Array[Color]) -> PackedFloat32Array:
+	var buffer := PackedFloat32Array()
+	for i in transforms.size():
+		var t := transforms[i]
+		for row in 3:
+			buffer.append_array([t.basis.x[row], t.basis.y[row], t.basis.z[row], t.origin[row]])
+		buffer.append_array([colors[i].r, colors[i].g, colors[i].b, colors[i].a])
+		buffer.append_array([0.25, 0.5, 0.75, 1.0])
+	return buffer
 
 
 # Two side-by-side quads, one surface each. The left one has vertex colours and a material that uses them.

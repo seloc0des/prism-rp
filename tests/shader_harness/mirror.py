@@ -20,6 +20,7 @@ FORCE_OPAQUE = 0x4
 
 MATERIAL_EMISSION_MULTIPLY = 16
 MATERIAL_DOUBLE_SIDED = 32
+HALF_WHITE = 0x3C003C00   # packHalf2x16(1.0, 1.0): an instance colour that leaves the vertex colour as it is
 
 LIGHT_DIRECTIONAL, LIGHT_OMNI, LIGHT_SPOT = 0, 1, 2
 
@@ -142,7 +143,7 @@ class Scene:
             "scene_indices": Buf(data=indices.tobytes()),
             "scene_attributes": Buf(data=np.concatenate(attributes).tobytes()),
             "scene_surfaces": Buf(data=struct.pack(f"<{4 * count}I", *(v for s in surfaces for v in s))),
-            "scene_instances": Buf(data=struct.pack(f"<{4 * count}I", *(v for i in range(count) for v in (i, i, 0, 0)))),
+            "scene_instances": Buf(data=struct.pack(f"<{4 * count}I", *(v for i in range(count) for v in (i, i, HALF_WHITE, HALF_WHITE)))),
             "scene_instance_materials": Buf(data=struct.pack(f"<{count}I", *range(1, count + 1))),
             "scene_materials": Buf(data=materials),
             "scene_lights": Buf(size=16 + 80, data=lights),
