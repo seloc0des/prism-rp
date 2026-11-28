@@ -113,7 +113,9 @@ To use them:
 A game exported with the custom templates still falls back to stock Godot rendering wherever the GPU lacks a feature.
 Track B is off by default. Set the project setting `rendering/prism_rp/track_b` to Auto (Advanced Settings on), or
 start with `-- --prism-trackb=auto`, and the log prints one `[Prism RP] Track B:` line that says which GPU path your
-hardware offers: `mesh`, `vertex-pulling` or `unavailable`. Today the stock renderer runs either way.
+hardware offers (`mesh`, `vertex-pulling` or `unavailable`) and which renderer runs. On Auto, a GPU that can run
+Track B gets Prism's Forward+ renderer with Track B dormant, and any other GPU gets the stock renderer. Track B draws
+nothing yet, so the picture is the same either way.
 
 Lumina's **Ray-Traced Albedo** debug view (`debug_view_mode` 8) also needs this build, on a GPU with ray queries, and
 a perspective camera. It sends one camera ray per pixel through Lumina's copy of the scene, the one its ray-query GI

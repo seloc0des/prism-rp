@@ -826,7 +826,7 @@ State on 2026-11-20:
   0006 ray queries (VK_KHR_ray_query, TLAS instances without a hit shader binding table range, and a fix for a
   second build of a TLAS in one frame overwriting the first build's instances), 0007 the Forward+ hooks Track B
   draws through (a subclass claims main-view surfaces out of the colour pass and draws them in two calls, one after
-  the depth pre-pass and one after the opaque pass; nothing uses them yet).
+  the depth pre-pass and one after the opaque pass).
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
@@ -839,7 +839,11 @@ State on 2026-11-20:
   buffer created with its data, so every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
   meshoptimizer 1.1.1, and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
-  `embed_shaders.py`). Nothing reads either yet; the scene-renderer factory still returns the stock renderer.
+  `embed_shaders.py`). Nothing reads either yet. On a GPU with the mesh path and nonuniform indexing, the
+  scene-renderer factory returns `PrismSceneRenderer`, the Forward+ subclass behind 0007's hooks: dormant on Auto,
+  active with the command-line switch `--prism-trackb=force` for single-view renders without MSAA. It claims no
+  surface yet, so both render like stock, which `tests/engine/run_track_b.sh` checks against a frame with Track B
+  off.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes.
 - Releases: pushing a tag `engine-v...` runs `.github/workflows/engine-release.yml`, which builds the editor and the
