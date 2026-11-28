@@ -13,8 +13,8 @@
 //
 // The ray only has to find the surface Godot drew at the pixel, so it looks for it within kDepthWindow of the depth
 // buffer's depth there, not from the near plane to the far plane, and sky pixels trace nothing. Where the mirror
-// lacks what Godot drew (MultiMesh foliage and particles, so far, and meshes with gi_mode disabled), the ray misses
-// instead of taking the albedo of whatever the mirror holds behind it: the ground under the foliage scene's leaves.
+// lacks what Godot drew (particles and skinned meshes, so far, and meshes with gi_mode disabled), the ray misses
+// instead of taking the albedo of whatever the mirror holds behind it.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 

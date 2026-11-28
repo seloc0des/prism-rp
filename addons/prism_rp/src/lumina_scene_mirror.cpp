@@ -16,6 +16,8 @@
 #include <godot_cpp/classes/light3d.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/multi_mesh.hpp>
+#include <godot_cpp/classes/multi_mesh_instance3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/primitive_mesh.hpp>
@@ -87,6 +89,11 @@ uint32_t pack_unorm4x8(const godot::Color &p_color) {
     return channel(p_color.r) | (channel(p_color.g) << 8) | (channel(p_color.b) << 16) | (channel(p_color.a) << 24);
 }
 
+// As packHalf2x16: p_x in the low half.
+uint32_t pack_half2(float p_x, float p_y) {
+    return static_cast<uint32_t>(godot::Math::make_half_float(p_x)) | (static_cast<uint32_t>(godot::Math::make_half_float(p_y)) << 16);
+}
+
 // Octahedral encoding (lumina_oct_decode's inverse) as unpackSnorm2x16, x in the low half.
 uint32_t pack_oct_normal(const godot::Vector3 &p_normal) {
     const float sum = std::abs(p_normal.x) + std::abs(p_normal.y) + std::abs(p_normal.z);
@@ -140,6 +147,12 @@ uint32_t mask_for(godot::GeometryInstance3D::ShadowCastingSetting p_setting) {
         default:
             return LuminaSceneMirror::kMaskCamera | LuminaSceneMirror::kMaskShadow;
     }
+}
+
+// Whether Godot's GI sees p_instance in p_world: visible, gi_mode not Disabled.
+bool gi_sees(godot::GeometryInstance3D *p_instance, godot::World3D *p_world) {
+    return p_world != nullptr && p_instance->is_visible_in_tree() &&
+            p_instance->get_gi_mode() != godot::GeometryInstance3D::GI_MODE_DISABLED && p_instance->get_world_3d().ptr() == p_world;
 }
 
 bool is_triangle_surface(const godot::Ref<godot::Mesh> &p_mesh, int32_t p_surface) {
@@ -284,6 +297,7 @@ void LuminaSceneMirror::_stop_tracking() {
         }
     }
     tracked_nodes.clear();
+    tracked_multimeshes.clear();
     tracked_lights.clear();
     main_meshes.clear();
     {
@@ -299,6 +313,8 @@ void LuminaSceneMirror::_stop_tracking() {
 void LuminaSceneMirror::_on_node_added(godot::Node *p_node) {
     if (godot::Object::cast_to<godot::MeshInstance3D>(p_node) != nullptr) {
         tracked_nodes.insert(p_node->get_instance_id());
+    } else if (godot::Object::cast_to<godot::MultiMeshInstance3D>(p_node) != nullptr) {
+        tracked_multimeshes.insert(p_node->get_instance_id());
     } else if (godot::Object::cast_to<godot::Light3D>(p_node) != nullptr) {
         tracked_lights.insert(p_node->get_instance_id());
     }
@@ -306,6 +322,7 @@ void LuminaSceneMirror::_on_node_added(godot::Node *p_node) {
 
 void LuminaSceneMirror::_on_node_removed(godot::Node *p_node) {
     tracked_nodes.erase(p_node->get_instance_id());
+    tracked_multimeshes.erase(p_node->get_instance_id());
     tracked_lights.erase(p_node->get_instance_id());
 }
 
@@ -342,6 +359,15 @@ void LuminaSceneMirror::_gather_frame() {
         ++it;
         _gather_instance(instance, world, frame, material_seen);
     }
+    for (auto it = tracked_multimeshes.begin(); it != tracked_multimeshes.end();) {
+        auto *node = godot::Object::cast_to<godot::MultiMeshInstance3D>(godot::ObjectDB::get_instance(*it));
+        if (node == nullptr) {
+            it = tracked_multimeshes.erase(it);
+            continue;
+        }
+        ++it;
+        _gather_multimesh(node, world, frame, material_seen);
+    }
     for (auto it = tracked_lights.begin(); it != tracked_lights.end();) {
         auto *light = godot::Object::cast_to<godot::Light3D>(godot::ObjectDB::get_instance(*it));
         if (light == nullptr) {
@@ -352,6 +378,7 @@ void LuminaSceneMirror::_gather_frame() {
         _gather_light(light, world, frame);
     }
     _drop_unused_meshes();
+    gathered_materials.clear();   // keeps no material alive between frames
 
     std::lock_guard lock(pending_mutex);
     for (MeshUpload &upload : gathered_uploads) {
@@ -366,9 +393,7 @@ void LuminaSceneMirror::_gather_frame() {
 
 void LuminaSceneMirror::_gather_instance(godot::MeshInstance3D *p_instance, godot::World3D *p_world, FrameState &r_frame,
         std::unordered_map<uint64_t, uint32_t> &r_material_seen) {
-    if (p_world == nullptr || !p_instance->is_visible_in_tree() ||
-            p_instance->get_gi_mode() == godot::GeometryInstance3D::GI_MODE_DISABLED ||
-            p_instance->get_world_3d().ptr() != p_world) {
+    if (!gi_sees(p_instance, p_world)) {
         return;
     }
     const godot::Ref<godot::Mesh> mesh = p_instance->get_mesh();
@@ -379,21 +404,86 @@ void LuminaSceneMirror::_gather_instance(godot::MeshInstance3D *p_instance, godo
     if (main_mesh == nullptr || main_mesh->mesh_id == 0) {
         return;
     }
-
-    FrameInstance instance;
-    instance.mesh_id = main_mesh->mesh_id;
+    gathered_materials.resize(main_mesh->surface_count);
+    for (uint32_t s = 0; s < main_mesh->surface_count; ++s) {
+        gathered_materials[s] = p_instance->get_active_material(static_cast<int32_t>(s));
+    }
+    FrameInstance instance = _frame_instance(*main_mesh, gathered_materials, mask_for(p_instance->get_cast_shadows_setting()), r_frame, r_material_seen);
     instance.transform = p_instance->get_global_transform();
-    instance.mask = mask_for(p_instance->get_cast_shadows_setting());
+    r_frame.instances.push_back(instance);
+}
+
+// Every instance Godot draws (the visible instance count's worth) becomes a TLAS instance; they share the node's
+// materials and differ in transform and colour.
+void LuminaSceneMirror::_gather_multimesh(godot::MultiMeshInstance3D *p_node, godot::World3D *p_world, FrameState &r_frame,
+        std::unordered_map<uint64_t, uint32_t> &r_material_seen) {
+    if (!gi_sees(p_node, p_world)) {
+        return;
+    }
+    const godot::Ref<godot::MultiMesh> multimesh = p_node->get_multimesh();
+    if (multimesh.is_null() || multimesh->get_transform_format() != godot::MultiMesh::TRANSFORM_3D) {
+        return;
+    }
+    const int32_t total = multimesh->get_instance_count();
+    const int32_t visible = multimesh->get_visible_instance_count();
+    const int32_t count = visible < 0 ? total : std::min(visible, total);
+    const godot::Ref<godot::Mesh> mesh = multimesh->get_mesh();
+    if (count <= 0 || mesh.is_null()) {
+        return;
+    }
+    const MainMesh *main_mesh = _main_mesh_for(mesh);
+    if (main_mesh == nullptr || main_mesh->mesh_id == 0) {
+        return;
+    }
+    // Reading one instance makes Godot keep the buffer on the CPU (a copy of it, twice its size with motion vectors),
+    // as setting instances one by one does. A MultiMesh loaded from a scene has no CPU copy, and get_buffer() would
+    // read it back from the GPU every frame.
+    static_cast<void>(multimesh->get_instance_transform(0));
+    const godot::PackedFloat32Array buffer = multimesh->get_buffer();
+    const bool colors = multimesh->is_using_colors();
+    const int64_t stride = 12 + (colors ? 4 : 0) + (multimesh->is_using_custom_data() ? 4 : 0);
+    if (buffer.size() < stride * count) {
+        return;
+    }
+    const godot::Ref<godot::Material> material_override = p_node->get_material_override();
+    gathered_materials.resize(main_mesh->surface_count);
+    for (uint32_t s = 0; s < main_mesh->surface_count; ++s) {
+        gathered_materials[s] = material_override.is_valid() ? material_override : mesh->surface_get_material(static_cast<int32_t>(s));
+    }
+    const FrameInstance shared = _frame_instance(*main_mesh, gathered_materials, mask_for(p_node->get_cast_shadows_setting()), r_frame, r_material_seen);
+    const godot::Transform3D node_transform = p_node->get_global_transform();
+    r_frame.instances.reserve(r_frame.instances.size() + static_cast<size_t>(count));
+    for (int64_t i = 0; i < count; ++i) {
+        // Godot's layout: each row of the basis followed by that component of the origin, then the colour.
+        const float *d = buffer.ptr() + i * stride;
+        FrameInstance instance = shared;
+        instance.transform = node_transform * godot::Transform3D(d[0], d[1], d[2], d[4], d[5], d[6], d[8], d[9], d[10], d[3], d[7], d[11]);
+        if (colors) {
+            instance.color_rg = pack_half2(d[12], d[13]);
+            instance.color_ba = pack_half2(d[14], d[15]);
+        }
+        r_frame.instances.push_back(instance);
+    }
+}
+
+// An instance of p_mesh with p_materials (one per surface) appended to the frame's instance materials; the caller
+// sets its transform.
+LuminaSceneMirror::FrameInstance LuminaSceneMirror::_frame_instance(const MainMesh &p_mesh,
+        const std::vector<godot::Ref<godot::Material>> &p_materials, uint32_t p_mask, FrameState &r_frame,
+        std::unordered_map<uint64_t, uint32_t> &r_material_seen) {
+    FrameInstance instance;
+    instance.mesh_id = p_mesh.mesh_id;
+    instance.mask = p_mask;
     instance.material_base = static_cast<uint32_t>(r_frame.instance_materials.size());
     bool opaque = true;
-    for (uint32_t s = 0; s < main_mesh->surface_count; ++s) {
-        const uint32_t index = _material_index(p_instance->get_active_material(static_cast<int32_t>(s)), r_frame, r_material_seen);
+    for (const godot::Ref<godot::Material> &material : p_materials) {
+        const uint32_t index = _material_index(material, r_frame, r_material_seen);
         opaque = opaque && (r_frame.materials[index].record.flags & (kMaterialAlphaTest | kMaterialSkip)) == 0;
         r_frame.instance_materials.push_back(index);
     }
     // Ray flags cull per instance, so the first surface's cull mode stands for the whole mesh.
-    instance.flags = instance_flags_for(cull_mode_of(p_instance->get_active_material(0)), opaque);
-    r_frame.instances.push_back(instance);
+    instance.flags = instance_flags_for(cull_mode_of(p_materials.front()), opaque);   // a mirrored mesh has a surface
+    return instance;
 }
 
 // The lights Godot's GI uses: not bake mode Disabled, and for a directional light not Sky Only. Colour, energy and
@@ -675,7 +765,18 @@ void LuminaSceneMirror::_apply_on_render_thread() {
         _upload_mesh(upload);
     }
     if (work.has_frame) {
-        scene_ready = _write_frame(work.frame) && _build_tlas(work.frame);
+        // A TLAS build costs CPU time for every instance, most of it inside RenderingDevice::tlas_build (about 3.5 ms
+        // for 10,000 on the Tier 2 machine), so a frame whose instances and meshes are as last built keeps its TLAS.
+        const bool tlas_current = work.removals.empty() && work.uploads.empty() && tlas.is_valid() &&
+                !work.frame.instances.empty() && work.frame.instances == built_instances;
+        scene_ready = _write_frame(work.frame);
+        if (scene_ready && !tlas_current) {
+            built_instances.clear();   // until a build succeeds
+            scene_ready = _build_tlas(work.frame);
+            if (scene_ready) {
+                built_instances = std::move(work.frame.instances);
+            }
+        }
     }
     if (scene_ready && uniforms_dirty) {
         _rebuild_uniforms();
@@ -751,6 +852,7 @@ void LuminaSceneMirror::_release_on_render_thread() {
     slot_by_texture.clear();
     free_texture_slots.clear();
     tlas_instance_pool.clear();
+    built_instances.clear();
     uniforms.clear();
     uniforms_dirty = true;
     scene_ready = false;
@@ -1040,6 +1142,8 @@ bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
         InstanceRecord record;
         record.surface_base = mesh->second.surface_base;
         record.material_base = instance.material_base;
+        record.color_rg = instance.color_rg;
+        record.color_ba = instance.color_ba;
         records.push_back(record);
     }
     if (records.empty()) {

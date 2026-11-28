@@ -773,6 +773,29 @@ test's floor of 0.6. At 3 x 3 it gets 0.61x, too close to the floor to build on.
 small-spot or bright-wall rooms, and 2 x 2 brings the card's lone pixels nearer the exact light (0.72x against 0.63x).
 A small bright light seen mostly by lone probes is what their extra rays are for, so they keep them.
 
+**MultiMesh in the scene mirror (2026-11-28).** Every MultiMesh instance Godot draws is now a TLAS instance of its
+own, sharing the mesh's BLAS, with the node's materials and its instance colour, which multiplies the vertex colour as
+Godot's shaders do (custom data and 2D transforms aren't read). The scene-mirror engine test draws a MultiMesh whose
+buffer is set whole, as a scene file loads one, coloured per instance and carrying custom data, and the same MultiMesh
+under an override material. It moves, recolours and hides instances along with the other changes, then changes nothing
+but instances, and matches Godot's unshaded view on every pixel each time; the build before differs on 4,046. A
+MultiMesh loaded from a scene keeps no copy on the CPU, and reading its buffer would read it back from the GPU every
+frame, so the mirror reads one instance first, which makes Godot keep the copy as setting instances one by one does.
+
+The foliage scene's leaves are in its GI now, at a price. The albedo rays find them (0.08 ms before, 0.28 to 0.30
+now), most of it spent walking the BVH through hundreds of overlapping leaf cards: counting them opaque inside the
+depth window saved only 0.05 ms, so the alpha test stays. The world cache's rays stop and bounce on them (0.25 to 0.35
+ms), and the TLAS is rebuilt every frame because they sway (the mirror's own pass, 0.03 to 0.11 ms). The scene goes
+from about 2.3 ms to 2.6 or 2.7, over the 2.40 budget, while its final image barely moves: 0.5% of pixels by more than
+8 levels, as the leaves are lit mostly by the sun. No other scene moves.
+
+On the CPU, a TLAS build costs about 0.4 us per instance, nearly all of it inside RenderingDevice::tlas_build, and
+10,000 instances added 4.1 ms to the frame. The mirror now keeps its TLAS when no instance or mesh changed (the engine
+test's instance-only phase fails without that check), so 10,000 MultiMesh instances that hold still add 0.04 ms to the
+frame and 50,000 add 0.45 ms, gathering and copying included. Anything that moves still rebuilds the lot. The fix for
+that belongs in the ray-query patch: a bulk instance upload instead of a Godot object per instance. Until then,
+`gi_mode` Disabled keeps a dense MultiMesh such as grass out of the mirror.
+
 2. Commit the reviewed reference images so visual regressions can be caught. Optionally add a self-hosted runner on
    a GPU machine, but only for manual runs and pushes to `main`: the repository is public, and a self-hosted runner
    must never run pull requests from forks.
@@ -801,7 +824,7 @@ A small bright light seen mostly by lone probes is what their extra rays are for
      templates;
    - on the custom build, what's left of Gate 2's images: Sponza's back wall, 1.6 to 1.9x its first bounce from the
      screen trace and the cache alike; the Cornell box's later bounces, 0.73x the reference's; the 0.4 dB the lone
-     probes and the cheaper top level cost Sponza; skinned, blend-shape and MultiMesh geometry in the scene mirror;
+     probes and the cheaper top level cost Sponza; skinned and blend-shape geometry in the scene mirror;
      the mirror's albedo in the composite too, where the proxy still shades the final image; and a specular term so
      metals reflect bounced light, to finish Gate 2;
    - Track B wired up for Gates 3 and 4, then Gate 5.
@@ -832,9 +855,10 @@ State on 2026-11-20:
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
   `tests/engine/run_scene_mirror.sh` checks that view against Godot's unshaded one, before and after the scene
   changes and after the mirror releases and starts again. It also holds the lights that light GI (directional, omni
-  and spot) and each material's emission and cull mode, and Lumina's world cache traces it (above). Not mirrored
-  yet: skinned and blend-shape meshes, MultiMesh, CSG, particles, ImmediateMesh and other Mesh types that are neither
-  ArrayMesh nor PrimitiveMesh, AreaLight3D, and lights in physical units. The BLASes aren't indexed, because stock
+  and spot) and each material's emission and cull mode, and Lumina's world cache traces it (above). MultiMesh
+  instances are in it too, each a TLAS instance of its own with its instance colour. Not mirrored yet: skinned and
+  blend-shape meshes, CSG, particles, ImmediateMesh and other Mesh types that are neither ArrayMesh nor PrimitiveMesh,
+  MultiMeshes with 2D transforms, AreaLight3D, and lights in physical units. The BLASes aren't indexed, because stock
   4.7.2's `blas_create` checks an index buffer's largest index, which it records only in debug builds and only for a
   buffer created with its data, so every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own

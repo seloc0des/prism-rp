@@ -20,6 +20,7 @@ class Light3D;
 class Material;
 class Mesh;
 class MeshInstance3D;
+class MultiMeshInstance3D;
 class Node;
 class World3D;
 } // namespace godot
@@ -28,8 +29,10 @@ namespace prism {
 
 // Lumina's copy of the scene for ray queries. Needs SUPPORTS_RAY_QUERY, so the custom Godot build.
 //
-// Main thread, at frame_pre_draw: follows the scene tree's MeshInstance3D and light nodes, reads each new mesh's
-// triangles once, and gathers every instance's transform, mask and materials and every light that lights GI.
+// Main thread, at frame_pre_draw: follows the scene tree's MeshInstance3D, MultiMeshInstance3D and light nodes, reads
+// each new mesh's triangles once, and gathers every instance's transform, mask and materials and every light that
+// lights GI. Each MultiMesh instance is a TLAS instance of its own, sharing the mesh's BLAS; its instance colour
+// multiplies the vertex colour, as Godot's shaders do.
 // Render thread, queued ahead of that frame's draw: uploads new meshes into pooled buffers, builds one BLAS per mesh
 // (one geometry per surface), rebuilds the TLAS and rewrites the instance, material and light tables. Lumina's
 // passes bind the result as one uniform set, laid out as lumina_scene_common.glsl declares it.
@@ -37,9 +40,11 @@ namespace prism {
 // The mirror idles until a pass asks for the scene (scene_uniform_set()) and releases everything once nothing has
 // asked for kIdleFramesBeforeRelease frames, so stock Godot and scenes without ray-query passes pay nothing.
 //
-// Not mirrored yet: skinned and blend-shape meshes, MultiMesh, CSG, particles, ImmediateMesh and other Mesh types
-// that are neither ArrayMesh nor PrimitiveMesh, and surfaces with alpha-blended materials (in the TLAS, but never
-// hit); AreaLight3D, and lights past kMaxLights. Only the main viewport's World3D (the edited scene's in the editor).
+// Not mirrored yet: skinned and blend-shape meshes, CSG, particles, ImmediateMesh and other Mesh types that are
+// neither ArrayMesh nor PrimitiveMesh, and surfaces with alpha-blended materials (in the TLAS, but never hit);
+// MultiMeshes with 2D transforms, and MultiMesh custom data; AreaLight3D, and lights past kMaxLights. Only the main
+// viewport's World3D (the edited scene's in the editor). Under the Separate rendering thread model, reading each
+// MultiMesh waits for the render thread once a frame.
 // Lights and emission are read as Godot's non-physical light units define them, without a light's distance fade,
 // its cull mask, or the camera's exposure normalization. A mesh's first surface decides which side of every surface
 // faces the front, so a later surface with another cull mode is seen from the wrong side (and Lumina's world cache
@@ -81,6 +86,7 @@ private:
     static constexpr uint32_t kIdleFramesBeforeRelease = 120;
     static constexpr uint32_t kUnusedFramesBeforeDrop = 120;
     static constexpr uint32_t kAttributeWords = 4;   // uv.x, uv.y, rgba8 colour, octahedral snorm16x2 normal
+    static constexpr uint32_t kHalfWhite = 0x3C003C00u;   // packHalf2x16(1.0, 1.0)
 
     // Matches LuminaMaterial in lumina_scene_common.glsl.
     struct MaterialRecord {
@@ -117,7 +123,8 @@ private:
     struct InstanceRecord {
         uint32_t surface_base = 0;
         uint32_t material_base = 0;
-        uint32_t pad[2] = { 0, 0 };
+        uint32_t color_rg = kHalfWhite;   // the MultiMesh instance colour as packHalf2x16 pairs; white otherwise
+        uint32_t color_ba = kHalfWhite;
     };
     static_assert(sizeof(InstanceRecord) == 16);
 
@@ -146,6 +153,10 @@ private:
         uint32_t material_base = 0;
         uint32_t mask = 0;
         uint32_t flags = 0;          // RenderingDevice::AccelerationStructureInstanceFlagBits
+        uint32_t color_rg = kHalfWhite;
+        uint32_t color_ba = kHalfWhite;
+
+        bool operator==(const FrameInstance &) const = default;
     };
 
     struct FrameState {
@@ -215,6 +226,10 @@ private:
     void _gather_frame();
     void _gather_instance(godot::MeshInstance3D *p_instance, godot::World3D *p_world, FrameState &r_frame,
             std::unordered_map<uint64_t, uint32_t> &r_material_seen);
+    void _gather_multimesh(godot::MultiMeshInstance3D *p_node, godot::World3D *p_world, FrameState &r_frame,
+            std::unordered_map<uint64_t, uint32_t> &r_material_seen);
+    static FrameInstance _frame_instance(const MainMesh &p_mesh, const std::vector<godot::Ref<godot::Material>> &p_materials,
+            uint32_t p_mask, FrameState &r_frame, std::unordered_map<uint64_t, uint32_t> &r_material_seen);
     static void _gather_light(godot::Light3D *p_light, godot::World3D *p_world, FrameState &r_frame);
     [[nodiscard]] godot::World3D *_mirrored_world() const;
     const MainMesh *_main_mesh_for(const godot::Ref<godot::Mesh> &p_mesh);
@@ -252,10 +267,12 @@ private:
     uint32_t last_seen_request = 0;
     uint32_t next_mesh_id = 1;
     std::unordered_set<uint64_t> tracked_nodes;                // MeshInstance3D object ids
+    std::unordered_set<uint64_t> tracked_multimeshes;          // MultiMeshInstance3D object ids
     std::unordered_set<uint64_t> tracked_lights;               // Light3D object ids
     std::unordered_map<uint64_t, MainMesh> main_meshes;        // by Mesh object id
     std::vector<MeshUpload> gathered_uploads;                  // this frame's, handed over at the end of _gather_frame
     std::vector<uint32_t> gathered_removals;
+    std::vector<godot::Ref<godot::Material>> gathered_materials;   // one instance's, per surface; scratch
 
     std::mutex pending_mutex;
     Pending pending;
@@ -288,6 +305,7 @@ private:
     std::vector<uint32_t> free_texture_slots;
     uint32_t render_frame = 0;
     std::vector<godot::Ref<godot::RDAccelerationStructureInstance>> tlas_instance_pool;
+    std::vector<FrameInstance> built_instances;   // what the TLAS was last built from; empty when it needs a build
     godot::TypedArray<godot::RDUniform> uniforms;
     std::unordered_map<int64_t, godot::RID> uniform_sets;      // by shader RID id
     bool uniforms_dirty = true;
