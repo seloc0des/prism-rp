@@ -37,11 +37,19 @@ like; with Godot's default Burley diffuse they were 4 to 14% apart, which Lumina
 best fitted PSNR anything could score against this reference: its self-PSNR plus 3 dB (a perfect
 estimate differs from one noisy render by that noise, two renders by twice its variance).
 
+--reuse-references DIR scores a change in seconds instead of minutes: it captures Lumina alone and scores it, the
+same way, against the Cycles renders and albedo an earlier full run saved in DIR (its --out-dir), carrying over that
+run's SDFGI scores. It refuses a run made with other bounces, another capture frame or tier, or one that was itself a
+reuse, and holds only while the scenes, their lights and the Godot build's direct light are unchanged. --godot-arg
+adds an argument to the Lumina capture, to try a setting without a rebuild; a --prism-set Godot can't apply stops the
+run.
+
 Gate 2 passes when Lumina beats SDFGI and its fitted PSNR exceeds --min-psnr (ROADMAP.md);
 --report-only exits 0 anyway (CI on lavapipe).
 Needs a GPU for Godot (or lavapipe), Blender 4.x or 5.x, and `pip install OpenEXR`.
 
     python3 tests/run_gate2.py --scenes 01_cornell_box 04_dynamic_sponza
+    python3 tests/run_gate2.py --reuse-references tests/artifacts/gate2/<run> --godot-arg=--prism-set=lumina.thickness=0.04
 """
 
 from __future__ import annotations
@@ -49,6 +57,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +79,10 @@ GATE2_SCENES = ["01_cornell_box", "04_dynamic_sponza"]
 DIFFUSE_BOUNCES = 4
 CYCLES_SCRIPT = HERE / "reference" / "cycles_reference.py"
 DIRECT_LIGHT_TOLERANCE = 0.03
+# What --reuse-references reads from each scene of the saved run.
+REUSED_FILES = ("albedo/albedo.exr", "reference_full.exr", "reference_direct.exr")
+# prism_benchmark_rig.gd's push_error/push_warning lines for a --prism-set entry it didn't apply.
+OVERRIDE_REJECTED = re.compile(r"\[Prism RP QA\] (Bad --prism-set entry|--prism-set target|\S+ has no property)")
 
 
 # Every Gate 2 capture renders the same scene the reference does: matte (no metals, no specular, Lambert), no emission, no
@@ -84,12 +97,43 @@ def gate2_scene(diffuse_bounces: int) -> list[str]:
     return [*GATE2_SCENE, "--prism-gi-single-bounce"] if diffuse_bounces == 1 else GATE2_SCENE
 
 
-def lumina_capture_args(export_dir: Path, exr_path: Path, diffuse_bounces: int) -> list[str]:
+def lumina_capture_args(export_dir: Path | None, exr_path: Path, diffuse_bounces: int) -> list[str]:
+    """export_dir: where to export the scene for Cycles, None to skip the export (references reused)."""
     return [
         *gate2_scene(diffuse_bounces), "--prism-set=lumina.debug_view_mode=2",
-        f"--qa-scene-export={export_dir}",
+        *([f"--qa-scene-export={export_dir}"] if export_dir is not None else []),
         f"--qa-exr-out={exr_path}",   # float capture: irradiance above 1.0 isn't clipped
     ]
+
+
+def saved_result(run_dir: Path, scene: str, capture: dict) -> dict:
+    """The scene's result in an earlier full run's gate2.json, whose Cycles renders --reuse-references scores against.
+    capture: what the reference has to have been made with, by gate2.json key (diffuse_bounces, capture_frame, tier)."""
+    path = run_dir / "gate2.json"
+    full_run = "--reuse-references needs the --out-dir of a full Gate 2 run"
+    if not path.exists():
+        raise SystemExit(f"{run_dir} has no gate2.json: {full_run}")
+    result = next((r for r in json.loads(path.read_text()) if r["scene"] == scene), None)
+    if result is None:
+        raise SystemExit(f"{path} has no result for {scene}")
+    if result.get("reused_references"):
+        raise SystemExit(f"{run_dir} reused {result['reused_references']}'s references and saved none: {full_run}")
+    for key, wanted in capture.items():
+        if key not in result:
+            raise SystemExit(f"{path} doesn't record its {key} (a run from before 2026-11-28): run Gate 2 in full once")
+        if result[key] != wanted:
+            raise SystemExit(f"{path}: its reference has {key} {result[key]}, not {wanted}")
+    missing = [f for f in REUSED_FILES if not (run_dir / scene / f).exists()]
+    if missing:
+        raise SystemExit(f"{run_dir / scene} is missing {', '.join(missing)}: {full_run}")
+    return result
+
+
+def rejected_overrides(log: Path) -> list[str]:
+    """The benchmark rig's complaints about --prism-set entries it couldn't apply, from a capture's godot.log."""
+    if not log.exists():
+        return []
+    return [line.strip() for line in log.read_text(errors="replace").splitlines() if OVERRIDE_REJECTED.search(line)]
 
 
 def sdfgi_capture_args(exr_path: Path, sdfgi_on: bool, diffuse_bounces: int) -> list[str]:
@@ -160,50 +204,83 @@ def main() -> int:
     p.add_argument("--report-only", action="store_true", help="Exit 0 even below --min-psnr (crashes still fail).")
     p.add_argument("--no-sdfgi", action="store_true", help="Skip the comparison with Godot's SDFGI.")
     p.add_argument("--noise-check", action="store_true", help="Render the reference twice to measure its noise ceiling.")
+    p.add_argument("--reuse-references", metavar="DIR", default=None,
+                   help="Capture Lumina alone and score it against the Cycles renders, albedo and SDFGI scores an earlier "
+                        "full run saved in DIR (its --out-dir).")
+    p.add_argument("--godot-arg", action="append", default=[], metavar="ARG",
+                   help="An extra argument for the Lumina capture, such as --godot-arg=--prism-set=lumina.thickness=0.04. "
+                        "Repeatable.")
     args = p.parse_args()
+    reuse = Path(args.reuse_references).resolve() if args.reuse_references else None
+    if reuse is not None and args.noise_check:
+        p.error("--noise-check renders a new reference; it can't reuse one")
 
     repo = HERE.parent
     # Absolute: Godot runs with --path project, so it would resolve a relative path against project/.
     out_root = (Path(args.out_dir) if args.out_dir else repo / "tests" / "artifacts" / "gate2" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
+    if out_root == reuse:
+        p.error("--out-dir is the run --reuse-references reads: its results would be overwritten")
     out_root.mkdir(parents=True, exist_ok=True)
     godot = rvr.resolve_executable(args.godot_bin, ["godot", "godot4", "Godot_v4.7.2-stable_linux.x86_64"], "Godot 4 executable")
-    blender = rvr.resolve_executable(args.blender_bin, ["blender", "blender.exe"], "Blender 4.x")
+    blender = None if reuse else rvr.resolve_executable(args.blender_bin, ["blender", "blender.exe"], "Blender 4.x")
     tier = rvr.HARDWARE_TIERS[args.tier]
 
     results = []
     for scene in args.scenes:
         scene_dir = out_root / scene
         export_dir = scene_dir / "export"
+        capture = dict(diffuse_bounces=args.diffuse_bounces, capture_frame=args.capture_frame, tier=args.tier)
+        saved = saved_result(reuse, scene, capture) if reuse else None
         print(f"[{scene}] Godot (Lumina irradiance) ...")
         exr_path = scene_dir / "godot" / "irradiance.exr"
-        albedo_exr = scene_dir / "albedo" / "albedo.exr"
-        for stale in (exr_path, albedo_exr):   # capture_scene clears a stale PNG, not these
+        albedo_exr = (reuse if reuse else out_root) / scene / "albedo" / "albedo.exr"
+        for stale in (exr_path, *([] if reuse else [albedo_exr])):   # capture_scene clears a stale PNG, not these
             stale.unlink(missing_ok=True)
-        _, _, errors = rvr.capture_scene(godot, None, repo / "project", scene, rvr.CANONICAL_SCENES[scene], tier,
-                                         args.capture_frame, out_root, lumina_capture_args(export_dir, exr_path, args.diffuse_bounces),
-                                         1.0, scene_dir / "godot")
-        print(f"[{scene}] Godot (albedo, unshaded view) ...")
-        _, _, albedo_errors = rvr.capture_scene(godot, None, repo / "project", scene, rvr.CANONICAL_SCENES[scene], tier,
-                                                args.capture_frame, out_root, albedo_capture_args(albedo_exr), 1.0,
-                                                albedo_exr.parent)
-        errors = [*errors, *albedo_errors]
+        _, _, errors = rvr.capture_scene(godot, None, repo / "project", scene, rvr.CANONICAL_SCENES[scene], tier, args.capture_frame,
+                                         out_root, [*lumina_capture_args(None if reuse else export_dir, exr_path, args.diffuse_bounces),
+                                                    *args.godot_arg], 1.0, scene_dir / "godot")
+        rejected = rejected_overrides(scene_dir / "godot" / "godot.log")
+        if rejected:
+            raise SystemExit(f"{scene}: Godot didn't apply every --prism-set:\n  " + "\n  ".join(rejected))
+        if not reuse:
+            print(f"[{scene}] Godot (albedo, unshaded view) ...")
+            _, _, albedo_errors = rvr.capture_scene(godot, None, repo / "project", scene, rvr.CANONICAL_SCENES[scene], tier,
+                                                    args.capture_frame, out_root, albedo_capture_args(albedo_exr), 1.0,
+                                                    albedo_exr.parent)
+            errors = [*errors, *albedo_errors]
         for exr in (exr_path, albedo_exr):
             if not exr.exists():
                 raise SystemExit(f"{scene}: Godot wrote no {exr} (see the godot.log beside it)")
         test, albedo = load_rgb(exr_path).astype(np.float64), load_rgb(albedo_exr).astype(np.float64)
-        print(f"[{scene}] Cycles reference ({args.samples} spp) ...")
-        ref = load_indirect(render_reference(blender, export_dir / "scene.json", scene_dir / "reference", args.samples, args.diffuse_bounces))
+        if reuse:
+            ref = load_indirect(reuse / scene / "reference")
+        else:
+            print(f"[{scene}] Cycles reference ({args.samples} spp) ...")
+            ref = load_indirect(render_reference(blender, export_dir / "scene.json", scene_dir / "reference", args.samples, args.diffuse_bounces))
         if not (test.shape == ref.shape == albedo.shape):
             raise SystemExit(f"{scene}: Godot capture {test.shape}, albedo {albedo.shape}, reference {ref.shape}")
         # Bounce light as a viewer sees it: irradiance (E / pi, the white-albedo quantity) times the surface's albedo.
         ref_seen = ref * albedo
         m = gate2_metrics(test * albedo, ref_seen, clipped_test=False)
-        m.update(scene=scene, godot_errors=errors)
+        m.update(scene=scene, godot_errors=errors, **capture, samples=saved.get("samples") if reuse else args.samples,
+                 godot_args=args.godot_arg)
+        if reuse:
+            m["reused_references"] = str(reuse)
         write_comparison(scene_dir / "compare.png", ref_seen, test * albedo, m["fitted_scale"])
         print(f"  Lumina: {m['psnr_db']:.2f} dB raw, {m['psnr_fitted_db']:.2f} dB fitted (scale {m['fitted_scale']:.3f}), "
               f"{m['psnr_center_db']:.2f} dB in the centre; mean level {m['mean_test']:.4f} vs reference {m['mean_reference']:.4f}")
 
-        if not args.no_sdfgi:
+        if reuse and not args.no_sdfgi:
+            if "sdfgi" in saved:
+                m["sdfgi"] = saved["sdfgi"]
+                m["beats_sdfgi"] = m["psnr_fitted_db"] > saved["sdfgi"]["psnr_fitted_db"]
+                if "direct_light_ratio" in saved:
+                    m["direct_light_ratio"] = saved["direct_light_ratio"]
+                print(f"  SDFGI (from {reuse.name}): {saved['sdfgi']['psnr_fitted_db']:.2f} dB fitted -> Lumina "
+                      f"{'beats' if m['beats_sdfgi'] else 'does not beat'} SDFGI")
+            else:
+                print(f"  {reuse.name} ran without SDFGI: no comparison")
+        elif not args.no_sdfgi:
             print(f"[{scene}] Godot SDFGI, on and off ...")
             frames = {}
             for on in (True, False):

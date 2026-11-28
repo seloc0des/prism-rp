@@ -159,17 +159,45 @@ The report ends with a Gate 1 table. It compares Chronos at 50% render scale aga
 
 ### Gate 2
 
-Gate 2 needs Blender (4.x or 5.x) on `PATH`; the session runs it automatically when Blender is there. It renders Lumina's irradiance in Godot, exports the same frame, and path-traces it in Cycles with one diffuse bounce. To run it on its own:
+Gate 2 needs Blender (4.x or 5.x) on `PATH`; the session runs it automatically when Blender is there. It renders Lumina's irradiance in Godot, exports the same frame, and path-traces it in Cycles with four diffuse bounces. To run it on its own:
 
 ```bash
 python3 tests/run_gate2.py --scenes 01_cornell_box 04_dynamic_sponza
 ```
 
-It compares bounce light as a viewer sees it (irradiance times each surface's albedo, in a matte version of the scene) and prints raw and brightness-fitted PSNR per scene. The fitted number is the one the gate uses: it must beat SDFGI's and clear the interim floor of 25 dB (`ROADMAP.md`, `docs/NEXT_STEPS.md`); the fitted scale says how far Godot's and Blender's light units are apart, so a scale far from 1 with a good fitted PSNR means calibration, not a GI bug. It also prints the fitted PSNR of the central 70% of the frame: a much better centre means the loss is at the screen edges, where screen-space rays run out. Cycles on CPU at 512 samples takes a few minutes per scene; `--samples 128` is fine for a first look.
+It compares bounce light as a viewer sees it (irradiance times each surface's albedo, in a matte version of the scene) and prints raw and brightness-fitted PSNR per scene. The fitted number is the one the gate uses: it must beat SDFGI's and clear the interim floor of 22 dB (`ROADMAP.md`, `docs/NEXT_STEPS.md`); the fitted scale says how far Godot's and Blender's light units are apart, so a scale far from 1 with a good fitted PSNR means calibration, not a GI bug. It also prints the fitted PSNR of the central 70% of the frame: a much better centre means the loss is at the screen edges, where screen-space rays run out. Cycles on CPU at 512 samples takes a few minutes per scene; `--samples 128` is fine for a first look.
 
-What is compared: the bounce light of the scene's lights. Emission is off in every Gate 2 capture, because emissive surfaces are often stand-ins drawn next to a real light (the Cornell box's ceiling panel) and would light the scene twice. Stock Godot's SDFGI is measured the same way (the final image with SDFGI on minus off, one bounce, in the same matte scene, weighted the same way), and Gate 2 needs Lumina to beat it. Each scene's `compare.png` and `compare_sdfgi.png` show the reference, the GI (brightness-fitted) and their difference at one exposure; `gate2.json` has the numbers. CI runs the same comparison on lavapipe at 128 samples (report only), with `--noise-check`: the reference rendered twice with different seeds, which bounds the best score anything can reach against it.
+What is compared: the bounce light of the scene's lights. Emission is off in every Gate 2 capture, because emissive surfaces are often stand-ins drawn next to a real light (the Cornell box's ceiling panel) and would light the scene twice. Stock Godot's SDFGI is measured the same way (the final image with SDFGI on minus off, its own bounces on, in the same matte scene, weighted the same way), and Gate 2 needs Lumina to beat it. Each scene's `compare.png` and `compare_sdfgi.png` show the reference, the GI (brightness-fitted) and their difference at one exposure; `gate2.json` has the numbers. CI runs the same comparison on lavapipe at 128 samples (report only), with `--noise-check`: the reference rendered twice with different seeds, which bounds the best score anything can reach against it.
+
+A full run renders the references again, which takes minutes. To see what a change does to the score, reuse an earlier full run's:
+
+```bash
+python3 tests/run_gate2.py --reuse-references tests/artifacts/gate2/<run>
+```
+
+It captures Lumina alone and scores it the same way against that run's Cycles renders and albedo, carrying over its SDFGI scores. Both scenes take about 12 seconds on the 4060 Ti and give the numbers a full run gives. It refuses a run made with other bounces, another capture frame or tier, or one that was itself a reuse; runs from before 2026-11-28 don't record those, so run Gate 2 in full once first. `--godot-arg=--prism-set=lumina.thickness=0.04` (repeatable) tries a setting without a rebuild, and a setting Godot can't apply, such as a misspelt property, stops the run. Run Gate 2 in full again whenever the scenes, their lights or Godot's direct light change.
 
 The session's **settling** stage (`tests/check_gi_convergence.py`) switches the scene's lights on at frame 30 with the camera still and counts the frames until Lumina's irradiance is within 10% of where it ends up. Gate 2 needs 6 or fewer.
+
+### Timing a change
+
+A scene's Lumina time moves by up to 0.35 ms between runs, with whatever else uses the GPU: more than most changes save. `tests/compare_builds.py` times two builds in turn, three rounds each, and compares them:
+
+```bash
+python3 tests/compare_builds.py snapshot before
+```
+
+Make the change and rebuild, then:
+
+```bash
+python3 tests/compare_builds.py snapshot after
+```
+
+```bash
+python3 tests/compare_builds.py run before after
+```
+
+A build is the debug library and the shader sources. `run` puts each one in place for its timing and the working copy's own build back afterwards, also when a timing fails; if the process is killed outright, `python3 tests/compare_builds.py restore` puts it back. Don't edit or rebuild while it runs: what goes back is the build as it was when the run started. It prints each scene's Lumina cost for every round (the telemetry's `lumina_cascades_gi` median, the measure the 2.40 ms budget uses) and each pass whose median moved by 0.01 ms or more, or ran in only one of the builds. Passes the change doesn't touch still move by up to about 0.04 ms, which is as fine as three rounds resolve. Close browsers and video players first: their GPU work lands inside Lumina's passes.
 
 ## After the run
 
