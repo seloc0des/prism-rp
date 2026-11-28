@@ -132,7 +132,7 @@ Enable **Prism RP** under Project Settings > Plugins. The dock finds the Chronos
    python3 -m pytest tests/reference
    ```
 
-8. **Gate 2 on a GPU machine**: `python3 tests/run_gate2.py` renders Lumina's irradiance, exports the same frame, path-traces it in Cycles and reports PSNR. See `docs/GPU_TEST_PLAN.md`.
+8. **Gate 2 on a GPU machine**: `python3 tests/run_gate2.py` renders Lumina's irradiance, exports the same frame, path-traces it in Cycles and reports PSNR. With `--reuse-references` it rescores a change against a saved run in seconds, and `tests/compare_builds.py` times two builds against each other. See `docs/GPU_TEST_PLAN.md`.
 
 ## Meshlets
 

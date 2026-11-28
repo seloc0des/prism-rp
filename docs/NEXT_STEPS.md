@@ -780,14 +780,15 @@ A small bright light seen mostly by lone probes is what their extra rays are for
    - bring Sponza (0.40 ms over) and volumetrics (0.11 over) under the 2.40 ms Tier 2 budget without losing the image:
      the a-trous denoiser (0.35 to 0.58 ms), the world cache's update (0.19 to 0.32 ms with two levels) and the lone
      probes' 4 x 4 on levels 0 and 1 (0.16 to 0.28 ms a level, which both levels need: above) are the biggest costs
-     left. Time three runs per change. The top level now traces one ray per direction instead of 2 x 2, a quarter of its
-     rays: in the harness at 512 x 384 and 1024 x 768 it lights the rooms within 3% of before and flickers no more (two
-     tests hold it). It also takes as many steps as the other levels now, not twice as many: in a room whose back wall
-     shines through a row of thin pillars, twice the steps let more light through the pillars (1.23x the exact share
-     against 1.10x, tested). Together that is an eighth of the top level's old trace, and on the 4060 Ti it now takes
-     0.04 to 0.09 ms against 0.28 to 0.55 before. Both changes were tried on the GPU before the harness reached the top
-     level (above): one ray made thin wires sparkle and fewer steps darkened Sponza. Neither harness test moves thin
-     geometry, so watch the wires in motion and Sponza's light level.
+     left. Time each change against the build before it with `tests/compare_builds.py` and score it with `run_gate2.py
+     --reuse-references`. The top level now traces one ray per direction instead of 2 x 2, a quarter of its rays: in the
+     harness at 512 x 384 and 1024 x 768 it lights the rooms within 3% of before and flickers no more (two tests hold
+     it). It also takes as many steps as the other levels now, not twice as many: in a room whose back wall shines
+     through a row of thin pillars, twice the steps let more light through the pillars (1.23x the exact share against
+     1.10x, tested). Together that is an eighth of the top level's old trace, and on the 4060 Ti it now takes 0.04 to
+     0.09 ms against 0.28 to 0.55 before. Both changes were tried on the GPU before the harness reached the top level
+     (above): one ray made thin wires sparkle and fewer steps darkened Sponza. Neither harness test moves thin geometry,
+     so watch the wires in motion and Sponza's light level.
 
      One limit found on the way, not fixed: pillars that hide behind one another from the camera (looking down
      a colonnade) are missing from the depth buffer, so light crosses them. In the harness, the wall beside such

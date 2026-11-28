@@ -179,6 +179,26 @@ It captures Lumina alone and scores it the same way against that run's Cycles re
 
 The session's **settling** stage (`tests/check_gi_convergence.py`) switches the scene's lights on at frame 30 with the camera still and counts the frames until Lumina's irradiance is within 10% of where it ends up. Gate 2 needs 6 or fewer.
 
+### Timing a change
+
+A scene's Lumina time moves by up to 0.35 ms between runs, with whatever else uses the GPU: more than most changes save. `tests/compare_builds.py` times two builds in turn, three rounds each, and compares them:
+
+```bash
+python3 tests/compare_builds.py snapshot before
+```
+
+Make the change and rebuild, then:
+
+```bash
+python3 tests/compare_builds.py snapshot after
+```
+
+```bash
+python3 tests/compare_builds.py run before after
+```
+
+A build is the debug library and the shader sources. `run` puts each one in place for its timing and the working copy's own build back afterwards, also when a timing fails; if the process is killed outright, `python3 tests/compare_builds.py restore` puts it back. Don't edit or rebuild while it runs: what goes back is the build as it was when the run started. It prints each scene's Lumina cost for every round (the telemetry's `lumina_cascades_gi` median, the measure the 2.40 ms budget uses) and each pass whose median moved by 0.01 ms or more, or ran in only one of the builds. Passes the change doesn't touch still move by up to about 0.04 ms, which is as fine as three rounds resolve. Close browsers and video players first: their GPU work lands inside Lumina's passes.
+
 ## After the run
 
 Once the images look right, record the golden images and baseline timings so CI and later runs can catch regressions:
