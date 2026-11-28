@@ -1,5 +1,6 @@
 #include "register_types.h"
 
+#include "prism_scene_renderer.h"
 #include "prism_shaders.gen.h"
 
 #include "core/config/project_settings.h"
@@ -13,16 +14,22 @@ namespace {
 
 const char *TRACK_B_SETTING = "rendering/prism_rp/track_b";
 
+// The project setting offers Off and Auto. Force is a developer switch, command line only, that every build accepts
+// so a release export can be measured with Track B drawing.
 enum TrackBMode {
 	TRACK_B_OFF,
 	TRACK_B_AUTO,
+	TRACK_B_FORCE,
 };
+
+const char *TRACK_B_MODE_NAMES[] = { "off", "auto", "force" };
 
 // What the GPU offers Track B, taken from the RenderingDevice features the engine patches add.
 struct PrismCapabilities {
 	bool mesh_shader = false;
 	bool task_shader = false;
 	bool draw_indirect_count = false;
+	bool nonuniform_image_indexing = false;
 
 	// "mesh" needs mesh shaders and GPU-written draw counts. Without mesh shaders, geometry can still be
 	// pulled in a vertex shader and drawn with indirect counts.
@@ -35,6 +42,11 @@ struct PrismCapabilities {
 		}
 		return "unavailable";
 	}
+
+	// Track B draws only on the mesh path, and its materials index a texture array per pixel.
+	bool runs_track_b() const {
+		return gpu_path() == "mesh" && nonuniform_image_indexing;
+	}
 };
 
 PrismCapabilities query_capabilities(RenderingDevice *p_device) {
@@ -42,13 +54,15 @@ PrismCapabilities query_capabilities(RenderingDevice *p_device) {
 	capabilities.mesh_shader = p_device->has_feature(RenderingDevice::SUPPORTS_MESH_SHADER);
 	capabilities.task_shader = p_device->has_feature(RenderingDevice::SUPPORTS_TASK_SHADER);
 	capabilities.draw_indirect_count = p_device->has_feature(RenderingDevice::SUPPORTS_DRAW_INDIRECT_COUNT);
+	capabilities.nonuniform_image_indexing = p_device->has_feature(RenderingDevice::SUPPORTS_NONUNIFORM_SAMPLED_IMAGE_INDEXING);
 	return capabilities;
 }
 
-// Runs when the compositor creates the Forward+ scene renderer. No Track B renderer exists yet, so this only reports
-// what it found and leaves the stock renderer in place by returning nullptr.
+// Runs when the compositor creates the Forward+ scene renderer. Off, or a GPU Track B can't run on, keeps the stock
+// renderer (nullptr). Auto installs Prism's renderer with Track B dormant; force installs it with Track B active.
 RendererSceneRenderRD *scene_renderer_factory() {
-	TrackBMode mode = TrackBMode(int(GLOBAL_GET(TRACK_B_SETTING)));
+	// The setting can't select force: any value but Auto means off.
+	TrackBMode mode = int(GLOBAL_GET(TRACK_B_SETTING)) == TRACK_B_AUTO ? TRACK_B_AUTO : TRACK_B_OFF;
 	String source = "setting";
 	for (const String &argument : OS::get_singleton()->get_cmdline_user_args()) {
 		if (argument == "--prism-trackb=off") {
@@ -57,14 +71,25 @@ RendererSceneRenderRD *scene_renderer_factory() {
 		} else if (argument == "--prism-trackb=auto") {
 			mode = TRACK_B_AUTO;
 			source = "command line";
+		} else if (argument == "--prism-trackb=force") {
+			mode = TRACK_B_FORCE;
+			source = "command line";
 		} else if (argument.begins_with("--prism-trackb=")) {
-			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb=off or --prism-trackb=auto.");
+			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb=off, auto or force.");
 		}
 	}
 
 	const PrismCapabilities capabilities = query_capabilities(RenderingDevice::get_singleton());
-	print_line(vformat("[Prism RP] Track B: %s (%s) | GPU path: %s", mode == TRACK_B_AUTO ? "auto" : "off", source, capabilities.gpu_path()));
-	return nullptr;
+	const bool install = mode != TRACK_B_OFF && capabilities.runs_track_b();
+	String renderer = "stock";
+	if (install) {
+		renderer = mode == TRACK_B_FORCE ? "Prism, Track B active" : "Prism, Track B dormant";
+	} else if (mode != TRACK_B_OFF) {
+		renderer = "stock, this GPU can't run Track B";
+	}
+	print_line(vformat("[Prism RP] Track B: %s (%s) | GPU path: %s | renderer: %s", TRACK_B_MODE_NAMES[mode], source, capabilities.gpu_path(), renderer));
+
+	return install ? memnew(PrismSceneRenderer(mode == TRACK_B_FORCE)) : nullptr;
 }
 
 } // namespace

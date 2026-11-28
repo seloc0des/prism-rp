@@ -271,8 +271,8 @@ jobs:
         run: |
           grep -qF "[Prism RP] Track B: off (setting) | GPU path:" godot_vulkan_qa.log
 
-      # The Track B hook returns the stock renderer for now, so the scenes must come out the same,
-      # with the same baseline comparison and no new validation findings.
+      # On auto the module installs its Forward+ subclass with Track B dormant, so the scenes must come
+      # out the same, with the same baseline comparison and no new validation findings.
       - name: Boot every benchmark scene again with Track B on auto
         env:
           QA_RIG_ARGS: "--prism-trackb=auto"
