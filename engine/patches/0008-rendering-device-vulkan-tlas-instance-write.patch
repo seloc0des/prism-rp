@@ -1,0 +1,51 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 7eea7b3a..cf4317e2 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -6507,19 +6507,23 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::tlas_create(uint32_t p
+ 
+ void RenderingDeviceDriverVulkan::acceleration_structure_instance_write(uint8_t *r_driver_instance, const AccelerationStructureInstance &p_instance) {
+ #if VULKAN_RAYTRACING_ENABLED
+-	VkAccelerationStructureInstanceKHR *vk_instance = (VkAccelerationStructureInstanceKHR *)r_driver_instance;
+-	_store_transform_transposed_3x4(p_instance.transform, vk_instance->transform);
+-	vk_instance->instanceCustomIndex = p_instance.id;
+-	vk_instance->mask = p_instance.mask;
+-	vk_instance->instanceShaderBindingTableRecordOffset = p_instance.hit_sbt_offset;
+-	vk_instance->flags = p_instance.flags;
++	// Filled on the stack and copied out whole: r_driver_instance is mapped, usually write-combined memory, where the
++	// read-modify-write of each bitfield would read it back, which made a TLAS of 10,000 instances take 3.5 ms.
++	VkAccelerationStructureInstanceKHR vk_instance = {};
++	_store_transform_transposed_3x4(p_instance.transform, vk_instance.transform);
++	vk_instance.instanceCustomIndex = p_instance.id;
++	vk_instance.mask = p_instance.mask;
++	vk_instance.instanceShaderBindingTableRecordOffset = p_instance.hit_sbt_offset;
++	vk_instance.flags = p_instance.flags;
+ 
+ 	if (p_instance.blas) {
+-		const AccelerationStructureInfo *blas_info = (const AccelerationStructureInfo *)p_instance.blas.id;
+-		vk_instance->accelerationStructureReference = buffer_get_device_address(blas_info->buffer);
+-	} else {
+-		vk_instance->accelerationStructureReference = 0;
++		AccelerationStructureInfo *blas_info = (AccelerationStructureInfo *)p_instance.blas.id;
++		if (blas_info->device_address == 0) {
++			blas_info->device_address = buffer_get_device_address(blas_info->buffer);   // its buffer never changes
++		}
++		vk_instance.accelerationStructureReference = blas_info->device_address;
+ 	}
++	memcpy(r_driver_instance, &vk_instance, sizeof(vk_instance));
+ #endif
+ }
+ 
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+index e7e02239..937b36e5 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -720,6 +720,8 @@ public:
+ 		VkAccelerationStructureKHR vk_acceleration_structure = VK_NULL_HANDLE;
+ 		// Buffer used for the structure
+ 		RDD::BufferID buffer;
++		// Its device address, looked up the first time a TLAS instance refers to it
++		VkDeviceAddress device_address = 0;
+ 
+ 		// Alignment of the scratch buffer for building the structure
+ 		uint32_t scratch_alignment;

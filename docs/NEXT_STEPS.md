@@ -850,7 +850,9 @@ State on 2026-11-20:
   0006 ray queries (VK_KHR_ray_query, TLAS instances without a hit shader binding table range, and a fix for a
   second build of a TLAS in one frame overwriting the first build's instances), 0007 the Forward+ hooks Track B
   draws through (a subclass claims main-view surfaces out of the colour pass and draws them in two calls, one after
-  the depth pre-pass and one after the opaque pass).
+  the depth pre-pass and one after the opaque pass), 0008 a faster TLAS build on Vulkan (each instance written
+  whole instead of field by field into mapped memory, and each BLAS's address looked up once, so 10,000 instances
+  take 0.15 ms instead of 3.5).
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
