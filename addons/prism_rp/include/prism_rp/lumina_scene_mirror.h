@@ -304,7 +304,16 @@ private:
     std::unordered_map<int64_t, uint32_t> slot_by_texture;     // RenderingServer texture id -> slot
     std::vector<uint32_t> free_texture_slots;
     uint32_t render_frame = 0;
+    // What each pool entry was last given, so _build_tlas sets only what changed.
+    struct PoolValues {
+        godot::RID blas;
+        godot::Transform3D transform;   // identity, as a new entry's is
+        uint32_t mask = UINT32_MAX;     // no instance has these
+        uint32_t flags = UINT32_MAX;
+    };
     std::vector<godot::Ref<godot::RDAccelerationStructureInstance>> tlas_instance_pool;
+    std::vector<PoolValues> tlas_pool_values;                                        // per pool entry
+    godot::TypedArray<godot::RDAccelerationStructureInstance> tlas_instance_array;  // the pool's first entries, as tlas_build takes them
     std::vector<FrameInstance> built_instances;   // what the TLAS was last built from; empty when it needs a build
     godot::TypedArray<godot::RDUniform> uniforms;
     std::unordered_map<int64_t, godot::RID> uniform_sets;      // by shader RID id

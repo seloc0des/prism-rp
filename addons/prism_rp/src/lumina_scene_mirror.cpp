@@ -852,6 +852,8 @@ void LuminaSceneMirror::_release_on_render_thread() {
     slot_by_texture.clear();
     free_texture_slots.clear();
     tlas_instance_pool.clear();
+    tlas_pool_values.clear();
+    tlas_instance_array.clear();
     built_instances.clear();
     uniforms.clear();
     uniforms_dirty = true;
@@ -1132,13 +1134,24 @@ bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
         if (n == tlas_instance_pool.size()) {
             tlas_instance_pool.emplace_back();
             tlas_instance_pool.back().instantiate();
+            tlas_instance_pool.back()->set_id(static_cast<uint32_t>(n));   // the instance's custom index: its InstanceRecord
+            tlas_pool_values.emplace_back();
         }
+        // Each setter is a call into the engine, so an entry only gets the values that changed since it was last used.
         const godot::Ref<godot::RDAccelerationStructureInstance> &entry = tlas_instance_pool[n];
-        entry->set_blas(mesh->second.blas);
-        entry->set_transform(instance.transform);
-        entry->set_id(static_cast<uint32_t>(n));   // the instance's custom index: its InstanceRecord
-        entry->set_mask(instance.mask);
-        entry->set_flags(instance.flags);
+        PoolValues &held = tlas_pool_values[n];
+        if (held.blas != mesh->second.blas) {
+            entry->set_blas(held.blas = mesh->second.blas);
+        }
+        if (held.transform != instance.transform) {
+            entry->set_transform(held.transform = instance.transform);
+        }
+        if (held.mask != instance.mask) {
+            entry->set_mask(held.mask = instance.mask);
+        }
+        if (held.flags != instance.flags) {
+            entry->set_flags(held.flags = instance.flags);
+        }
         InstanceRecord record;
         record.surface_base = mesh->second.surface_base;
         record.material_base = instance.material_base;
@@ -1165,12 +1178,15 @@ bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
     }
     rd->buffer_update(instance_buffer, 0, count * sizeof(InstanceRecord), vector_bytes(records));
 
-    godot::TypedArray<godot::RDAccelerationStructureInstance> instances;
-    instances.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        instances[i] = tlas_instance_pool[i];
+    // Entry i of the array is always pool entry i, so the array is only filled where it grows.
+    const int64_t filled = tlas_instance_array.size();
+    if (filled != count) {
+        tlas_instance_array.resize(count);
+        for (int64_t i = filled; i < count; ++i) {
+            tlas_instance_array[i] = tlas_instance_pool[i];
+        }
     }
-    return rd->tlas_build(tlas, instances) == godot::OK;
+    return rd->tlas_build(tlas, tlas_instance_array) == godot::OK;
 }
 
 void LuminaSceneMirror::_rebuild_uniforms() {

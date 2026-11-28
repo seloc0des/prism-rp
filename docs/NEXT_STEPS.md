@@ -789,12 +789,15 @@ ms), and the TLAS is rebuilt every frame because they sway (the mirror's own pas
 from about 2.3 ms to 2.6 or 2.7, over the 2.40 budget, while its final image barely moves: 0.5% of pixels by more than
 8 levels, as the leaves are lit mostly by the sun. No other scene moves.
 
-On the CPU, a TLAS build costs about 0.4 us per instance, nearly all of it inside RenderingDevice::tlas_build, and
-10,000 instances added 4.1 ms to the frame. The mirror now keeps its TLAS when no instance or mesh changed (the engine
-test's instance-only phase fails without that check), so 10,000 MultiMesh instances that hold still add 0.04 ms to the
-frame and 50,000 add 0.45 ms, gathering and copying included. Anything that moves still rebuilds the lot. The fix for
-that belongs in the ray-query patch: a bulk instance upload instead of a Godot object per instance. Until then,
-`gi_mode` Disabled keeps a dense MultiMesh such as grass out of the mirror.
+On the CPU, a TLAS build cost about 0.4 us per instance, nearly all of it inside RenderingDevice::tlas_build, and
+10,000 instances added 4.1 ms to the frame. Engine patch 0008 removes most of it: Vulkan's instance write set each
+bitfield straight into mapped, write-combined memory, which reads the memory back, and looked up the BLAS's address
+for every instance. The engine's loop for 10,000 instances went from 3.5 ms to 0.15. The mirror sets only the instance
+fields that changed, keeps tlas_build's array between frames, and keeps its TLAS outright when no instance or mesh
+changed (the engine test's instance-only phase fails without that check). 10,000 MultiMesh instances that hold still
+now add about 0.1 ms to the frame. With one of them moving every frame, the mirror spends about 1.0 ms of CPU (0.3
+gathering on the main thread, 0.2 filling, 0.5 in tlas_build), against 4.4 before. `gi_mode` Disabled keeps a dense
+MultiMesh such as grass out of the mirror.
 
 2. Commit the reviewed reference images so visual regressions can be caught. Optionally add a self-hosted runner on
    a GPU machine, but only for manual runs and pushes to `main`: the repository is public, and a self-hosted runner
