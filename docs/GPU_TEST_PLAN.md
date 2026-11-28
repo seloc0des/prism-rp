@@ -169,6 +169,14 @@ It compares bounce light as a viewer sees it (irradiance times each surface's al
 
 What is compared: the bounce light of the scene's lights. Emission is off in every Gate 2 capture, because emissive surfaces are often stand-ins drawn next to a real light (the Cornell box's ceiling panel) and would light the scene twice. Stock Godot's SDFGI is measured the same way (the final image with SDFGI on minus off, its own bounces on, in the same matte scene, weighted the same way), and Gate 2 needs Lumina to beat it. Each scene's `compare.png` and `compare_sdfgi.png` show the reference, the GI (brightness-fitted) and their difference at one exposure; `gate2.json` has the numbers. CI runs the same comparison on lavapipe at 128 samples (report only), with `--noise-check`: the reference rendered twice with different seeds, which bounds the best score anything can reach against it.
 
+A full run renders the references again, which takes minutes. To see what a change does to the score, reuse an earlier full run's:
+
+```bash
+python3 tests/run_gate2.py --reuse-references tests/artifacts/gate2/<run>
+```
+
+It captures Lumina alone and scores it the same way against that run's Cycles renders and albedo, carrying over its SDFGI scores. Both scenes take about 12 seconds on the 4060 Ti and give the numbers a full run gives. It refuses a run made with other bounces, another capture frame or tier, or one that was itself a reuse; runs from before 2026-11-28 don't record those, so run Gate 2 in full once first. `--godot-arg=--prism-set=lumina.thickness=0.04` (repeatable) tries a setting without a rebuild, and a setting Godot can't apply, such as a misspelt property, stops the run. Run Gate 2 in full again whenever the scenes, their lights or Godot's direct light change.
+
 The session's **settling** stage (`tests/check_gi_convergence.py`) switches the scene's lights on at frame 30 with the camera still and counts the frames until Lumina's irradiance is within 10% of where it ends up. Gate 2 needs 6 or fewer.
 
 ## After the run

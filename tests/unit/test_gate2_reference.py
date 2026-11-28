@@ -160,3 +160,70 @@ def test_direct_light_ratio_is_godots_direct_light_over_cycles():
     assert run_gate2.direct_light_ratio(cycles, cycles) == pytest.approx(1.0)
     assert run_gate2.direct_light_ratio(cycles * 1.11, cycles) == pytest.approx(1.11)
     assert run_gate2.DIRECT_LIGHT_TOLERANCE < 0.04       # the Burley offset (1.11 in the mean) is far outside it
+
+
+CAPTURE = dict(diffuse_bounces=4, capture_frame=48, tier="tier2")
+
+
+def saved_run(root, results, files=("albedo/albedo.exr", "reference_full.exr", "reference_direct.exr")):
+    import json
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "gate2.json").write_text(json.dumps(results))
+    for result in results:
+        for f in files:
+            (root / result["scene"] / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / result["scene"] / f).write_bytes(b"")
+    return root
+
+
+def test_reused_references_come_from_a_full_run_made_the_same_way(tmp_path):
+    # --reuse-references scores Lumina against an earlier run's Cycles renders, so they have to measure the same
+    # bounces at the same frame and size. A run that doesn't say how it was made is refused, not trusted.
+    pytest.importorskip("flip_evaluator")   # run_gate2 imports run_visual_regression
+    import run_gate2
+    with pytest.raises(SystemExit, match="no gate2.json"):
+        run_gate2.saved_result(tmp_path, "01_cornell_box", CAPTURE)
+    run = saved_run(tmp_path, [{"scene": "01_cornell_box", **CAPTURE, "psnr_fitted_db": 25.5},
+                               {"scene": "04_dynamic_sponza", "psnr_fitted_db": 33.7}])
+    assert run_gate2.saved_result(run, "01_cornell_box", CAPTURE)["psnr_fitted_db"] == 25.5
+    with pytest.raises(SystemExit, match="diffuse_bounces 4, not 1"):
+        run_gate2.saved_result(run, "01_cornell_box", {**CAPTURE, "diffuse_bounces": 1})
+    with pytest.raises(SystemExit, match="capture_frame 48, not 60"):
+        run_gate2.saved_result(run, "01_cornell_box", {**CAPTURE, "capture_frame": 60})
+    with pytest.raises(SystemExit, match="doesn't record its diffuse_bounces"):
+        run_gate2.saved_result(run, "04_dynamic_sponza", CAPTURE)
+    with pytest.raises(SystemExit, match="no result for 03_thin_geometry_aliasing"):
+        run_gate2.saved_result(run, "03_thin_geometry_aliasing", CAPTURE)
+
+
+def test_a_run_that_reused_references_or_lost_its_renders_cant_be_reused(tmp_path):
+    pytest.importorskip("flip_evaluator")
+    import run_gate2
+    reuse = saved_run(tmp_path / "reuse", [{"scene": "01_cornell_box", **CAPTURE, "reused_references": "/runs/full"}], files=())
+    with pytest.raises(SystemExit, match="reused /runs/full's references"):
+        run_gate2.saved_result(reuse, "01_cornell_box", CAPTURE)
+    partial = saved_run(tmp_path / "partial", [{"scene": "01_cornell_box", **CAPTURE}], files=("albedo/albedo.exr",))
+    with pytest.raises(SystemExit, match="missing reference_full.exr, reference_direct.exr"):
+        run_gate2.saved_result(partial, "01_cornell_box", CAPTURE)
+
+
+def test_a_setting_godot_couldnt_apply_is_found_in_the_capture_log(tmp_path):
+    # A misspelled --godot-arg=--prism-set=... would otherwise score the default setting as if it were the new one.
+    pytest.importorskip("flip_evaluator")
+    import run_gate2
+    log = tmp_path / "godot.log"
+    log.write_text("Godot Engine v4.7.2\n"
+                   "ERROR: [Prism RP QA] lumina has no property 'thicknes'\n"
+                   "   at: push_error (core/variant/variant_utility.cpp:1024)\n"
+                   "WARNING: [Prism RP QA] --prism-set target 'chronos' is not active\n"
+                   "[Prism RP QA] Saved EXR to irradiance.exr\n")
+    assert run_gate2.rejected_overrides(log) == ["ERROR: [Prism RP QA] lumina has no property 'thicknes'",
+                                                 "WARNING: [Prism RP QA] --prism-set target 'chronos' is not active"]
+    assert run_gate2.rejected_overrides(tmp_path / "none.log") == []
+
+
+def test_a_capture_against_reused_references_doesnt_export_the_scene():
+    pytest.importorskip("flip_evaluator")
+    import run_gate2
+    assert any(a.startswith("--qa-scene-export=") for a in run_gate2.lumina_capture_args(Path("e"), Path("x.exr"), 4))
+    assert not any(a.startswith("--qa-scene-export") for a in run_gate2.lumina_capture_args(None, Path("x.exr"), 4))
