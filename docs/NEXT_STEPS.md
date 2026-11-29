@@ -844,6 +844,49 @@ now add about 0.1 ms to the frame. With one of them moving every frame, the mirr
 gathering on the main thread, 0.2 filling, 0.5 in tlas_build), against 4.4 before. `gi_mode` Disabled keeps a dense
 MultiMesh such as grass out of the mirror.
 
+**The cache read its hits on screen through a blur that took in what lay behind them (2026-11-29).** Sponza's end
+wall, sunlit and facing the camera, got 1.35x its light in Gate 2 and 1.55x its first bounce. Godot's direct light
+agrees with Cycles' to within 1% almost everywhere in the frame, so the bounce started from the right light. The
+error was in how the cache read it. Its ray-traced update took a hit the camera sees from the radiance mip chain at
+the width of the texel's cone, 36 degrees, which at Sponza's distances is a block a few hundred pixels across. A mip
+holds the average colour of its block and the nearest depth in it, and a read steps to finer mips only while the block
+holds something nearer than the hit. Anything farther is averaged in. A ray from the end wall that hit the floor in
+front of it read a block holding the sunlit wall itself, so the wall lit itself through the floor. The read was a
+second blur besides: each texel's ray already moves across its cone from frame to frame, and the running average
+covers the cone.
+
+`lumina_ws_update_rt` now reads such a hit at the hit alone, from the finest mip. Lit from the scene mirror instead of
+the screen, the cache gives the same result (35.11 dB first bounce, against 35.10), so the mirror's lights and
+Godot's agree and the excess was all in the read. A harness test holds it: a dark card that hides a bright wall from
+the probe, with the wall showing round it on screen, read 0.997 against the card's 0.1 before. Gate 2 against the
+Cycles references of the last full run (Tier 2, four bounces, 512 samples):
+
+| Scene | Read at the hit | Main | Lumina's light against the reference |
+| :--- | :--- | :--- | :--- |
+| Cornell box | 25.48 dB | 25.52 | 0.84x (0.83x on main) |
+| Sponza | 33.99 dB | 33.74 | 1.05x (1.06x on main) |
+
+Sponza's raw score goes from 33.52 to 33.85 dB and its centre from 32.22 to 32.46, and it leads SDFGI by 0.38 dB
+where it led by 0.13. The end wall comes down to 1.28x. The Cornell box moves by 0.04 dB. Neither scene changes more
+between frames than on main (frames 48 and 52 differ by 1.62% against 1.56% in the Cornell box, 2.87% against 2.82%
+in Sponza). The marching cache, for GPUs without ray queries, keeps its cone-wide read: its directions don't move, so
+the read is its only filter, and it has the same blur.
+
+Two more faults found on the way, neither fixed yet:
+
+- **The screen trace reads its hits the same way.** With each mip averaging only the nearest depth layer in its block,
+  so that a read gets the layer its hit is in, Sponza reaches 34.21 dB together with the change above and its end wall
+  1.21x. The Cornell box loses 0.6 dB, though. Its ceiling light hangs below the ceiling and is lit from close by, and
+  a floor probe's cone toward it sees mostly ceiling, which the nearest layer leaves out. Whether a farther surface
+  belongs in the read depends on whether the probe can see it, and the depth layer alone can't say.
+- **The integrate pass weights each direction by the cosine at its texel's centre.** That is exact for uniform light
+  only. Level 0 has 16 directions, and for a wall facing the camera all the weight goes to the four around its
+  normal, where the exact solid-angle weights give those four 0.77 and the eight that straddle the horizon 0.23.
+  Exact weights made Sponza brighter, not darker (1.19x, the end wall 1.58x), because a direction that points into a
+  probe's own surface carries that surface's light: the level-0 ray hits the surface it starts on, and at the top
+  level the cache answers from in front of the surface. The two have to be fixed together. `lumina_ws_irradiance`
+  weights the cache's 64 directions the same way, off by at most 0.03 a direction.
+
 2. Commit the reviewed reference images so visual regressions can be caught. Optionally add a self-hosted runner on
    a GPU machine, but only for manual runs and pushes to `main`: the repository is public, and a self-hosted runner
    must never run pull requests from forks.
@@ -871,10 +914,11 @@ MultiMesh such as grass out of the mirror.
      so the top level's sub-rays and steps can be judged off the GPU;
    - the custom Godot build (next section), with CI that builds the Linux editor and the Linux and Windows export
      templates;
-   - on the custom build, what's left of Gate 2's images: Sponza's back wall, 1.6 to 1.9x its first bounce from the
-     screen trace and the cache alike; the Cornell box's later bounces, 0.73x the reference's; the 0.4 dB the lone
-     probes and the cheaper top level cost Sponza; the mirror's albedo in the composite too, where the proxy still
-     shades the final image; and a specular term so metals reflect bounced light, to finish Gate 2;
+   - on the custom build, what's left of Gate 2's images: Sponza's end wall, still 1.28x its light, with the screen
+     trace's mip reads and the integrate pass's weights (above); the Cornell box's later bounces, 0.73x the
+     reference's; the 0.4 dB the lone probes and the cheaper top level cost Sponza; the mirror's albedo in the
+     composite too, where the proxy still shades the final image; and a specular term so metals reflect bounced
+     light, to finish Gate 2;
    - Track B wired up for Gates 3 and 4, then Gate 5.
 
 ## Custom Godot build (decided 2026-11-19)

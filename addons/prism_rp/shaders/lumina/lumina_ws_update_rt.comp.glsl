@@ -13,9 +13,9 @@
 // frame, whether the camera sees what is there or not. Outcomes:
 //   miss                              -> nothing there: black (Lumina adds no sky light)
 //   back of a one-sided surface       -> blocked: black (the ray started inside something or behind it)
-//   a surface the camera sees         -> its radiance from the mip chain at the cone's width, as lumina_ws_update
-//                                        reads it, plus albedo x the cache's irradiance there unless the
-//                                        screen-space bounce already put it in the mips
+//   a surface the camera sees         -> its radiance where the ray hit it, from the mip chain's finest mip, plus
+//                                        albedo x the cache's irradiance there unless the screen-space bounce
+//                                        already put it in the mips
 //   a surface the camera doesn't see  -> albedo x (the scene's lights, shadow rays included, + the cache's
 //                                        irradiance there) + emission
 // Godot's colour buffer holds only direct light, so both kinds of hit add the cache's irradiance (last frame's, from
@@ -26,7 +26,10 @@
 // rgb = radiance, a = number of samples blended (capped), as in lumina_ws_update.
 //
 // Each texel's ray takes a new direction inside the texel's cone every frame, so the running average covers the cone
-// rather than holding whatever its centre line hits.
+// rather than holding whatever its centre line hits. That is also why a hit on screen is read at the hit alone, not
+// at the cone's width as lumina_ws_update reads it: a coarse mip takes in whatever the camera sees around the hit,
+// including farther surfaces this ray can't reach, and lit Sponza's sunlit end wall with its own light through the
+// floor in front of it.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -39,14 +42,13 @@ layout(set = 0, binding = 4) uniform sampler2D u_world_irradiance_tex;  // lumin
 const float MAX_SAMPLES = 32.0;
 // As lumina_ws_update: twice the direction's share of the sphere.
 const float kConeAngle = sqrt(2.0) * sqrt(4.0 * 3.14159265) / float(WORLD_BLOCK);
-const float kNearerOccluder = 0.9;
 // A hit is the surface the camera sees when the depth buffer there is this close to it, as a share of its depth.
 const float kOnScreenDepthTolerance = 0.02;
 
-// The radiance mip chain where the camera sees world point p, which the ray reached after t, if the camera sees it:
-// the camera has to be on the side the ray arrived from (normal faces the ray), or the screen holds the surface's
-// other side, the lit front of a curtain the ray reached from behind or the inside of a wall it met from outside.
-bool screen_radiance(vec3 p, vec3 normal, float t, out vec3 radiance) {
+// The radiance where the camera sees world point p, if the camera sees it: the camera has to be on the side the ray
+// arrived from (normal faces the ray), or the screen holds the surface's other side, the lit front of a curtain the
+// ray reached from behind or the inside of a wall it met from outside.
+bool screen_radiance(vec3 p, vec3 normal, out vec3 radiance) {
     radiance = vec3(0.0);
     if (dot(normal, wpc.cam_pos.xyz - p) <= 0.0) {
         return false;
@@ -68,14 +70,7 @@ bool screen_radiance(vec3 p, vec3 normal, float t, out vec3 radiance) {
     if (abs(ray_z - scene_z) > kOnScreenDepthTolerance * ray_z) {
         return false;
     }
-    float footprint_px = t * kConeAngle * abs(wpc.proj.y) * 0.5 * float(wpc.a0.y) / ray_z;
-    float lod = log2(max(footprint_px, 1.0));
-    vec4 texel_value = textureLod(u_radiance_tex, uv, lod);
-    while (lod > 0.0 && texel_value.a < kNearerOccluder * scene_z) {
-        lod = max(lod - 1.0, 0.0);
-        texel_value = textureLod(u_radiance_tex, uv, lod);
-    }
-    radiance = texel_value.rgb;
+    radiance = textureLod(u_radiance_tex, uv, 0.0).rgb;
     return true;
 }
 
@@ -87,7 +82,7 @@ vec3 shade(LuminaScenePoint hit, vec3 p, vec3 normal, vec3 dir, float t) {
     vec3 irradiance = lumina_world_sample(u_world_irradiance_tex, u_state_tex, p, normal,
         lumina_direction_texel(normal, WORLD_BLOCK), coverage);
     vec3 on_screen;
-    if (screen_radiance(p, normal, t, on_screen)) {
+    if (screen_radiance(p, normal, on_screen)) {
         return on_screen + albedo * irradiance * wpc.misc.z;
     }
     vec3 bounce = irradiance * wpc.misc.w;
