@@ -65,7 +65,10 @@ You can also build the same `Compositor` resource in the Inspector and save it w
   scene instead, so light from behind the camera counts and the open room comes out at about 1.1x.
   It lights what it finds from your DirectionalLight3D, OmniLight3D and SpotLight3D nodes the way
   Godot's GI does: set a light's bake mode to Disabled to leave it out. Physical light units and
-  AreaLight3D aren't read yet.
+  AreaLight3D aren't read yet. Skinned and blend-shape meshes are in it in the pose Godot last drew
+  them in, so a character that walks off screen keeps its last pose there until it comes back. Each
+  one costs GPU time in every frame it moves (about 0.03 ms per 8,000 triangles on an RTX 4060 Ti);
+  set `gi_mode` to Disabled on a crowd to keep it out.
 
 The README has the details of each setting; the editor dock (bottom panel, once the plugin is
 enabled) shows per-pass GPU timings and debug views.
@@ -130,8 +133,8 @@ a perspective camera. It sends one camera ray per pixel through Lumina's copy of
 will trace, and shows the albedo each ray hits, so it should look like Godot's unshaded view, with these
 differences:
 
-- Meshes with `gi_mode` disabled, and those the copy doesn't hold yet (skinned and blend-shape meshes, CSG,
-  particles, ImmediateMesh), aren't in it. Where Godot draws one, the pixel keeps Godot's lit image: each ray
+- Meshes with `gi_mode` disabled, and those the copy doesn't hold yet (CSG, particles, ImmediateMesh), aren't
+  in it. Where Godot draws one, the pixel keeps Godot's lit image: each ray
   looks for the surface only near the depth Godot drew it at, so it doesn't reach whatever is behind.
 - ShaderMaterials show white, Godot's default material.
 - Alpha-blended surfaces are skipped, and alpha hash is cut at 0.5.

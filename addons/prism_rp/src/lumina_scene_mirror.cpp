@@ -183,6 +183,9 @@ void LuminaSceneMirror::connect_frame_hook() {
     }
     rs->connect("frame_pre_draw", callable_mp(this, &LuminaSceneMirror::_on_frame_pre_draw));
     frame_hook_connected = true;
+    deform_buffer_method = "instance_get_deformed_surface_buffer";
+    deform_version_method = "instance_get_deformed_surface_version";
+    deform_api = rs->has_method(deform_buffer_method) && rs->has_method(deform_version_method);
     log_lifecycle = godot::OS::get_singleton()->get_cmdline_user_args().has("--prism-mirror-log");
 }
 
@@ -209,6 +212,10 @@ void LuminaSceneMirror::disconnect_frame_hook() {
 
 godot::RID LuminaSceneMirror::scene_uniform_set(const godot::RID &p_shader) {
     request_serial.fetch_add(1, std::memory_order_relaxed);
+    if (!scene_ready) {
+        return godot::RID();
+    }
+    _update_deformed();
     if (!scene_ready) {
         return godot::RID();
     }
@@ -410,6 +417,13 @@ void LuminaSceneMirror::_gather_instance(godot::MeshInstance3D *p_instance, godo
     }
     FrameInstance instance = _frame_instance(*main_mesh, gathered_materials, mask_for(p_instance->get_cast_shadows_setting()), r_frame, r_material_seen);
     instance.transform = p_instance->get_global_transform();
+    // Godot deforms a blend-shape mesh always, a skinned one only with a skeleton to follow.
+    if (main_mesh->deforms) {
+        const auto *array_mesh = godot::Object::cast_to<godot::ArrayMesh>(mesh.ptr());
+        if (!p_instance->get_skeleton_path().is_empty() || (array_mesh != nullptr && array_mesh->get_blend_shape_count() > 0)) {
+            instance.deformed = p_instance->get_instance();
+        }
+    }
     r_frame.instances.push_back(instance);
 }
 
@@ -559,7 +573,7 @@ const LuminaSceneMirror::MainMesh *LuminaSceneMirror::_main_mesh_for(const godot
     if (mesh.mesh_id == 0 && mesh.mirrorable) {
         MeshUpload upload;
         mesh.surface_count = static_cast<uint32_t>(p_mesh->get_surface_count());
-        mesh.mirrorable = _read_mesh(p_mesh, upload);
+        mesh.mirrorable = _read_mesh(p_mesh, upload, mesh.deforms);
         if (mesh.mirrorable) {
             upload.mesh_id = next_mesh_id++;
             mesh.mesh_id = upload.mesh_id;
@@ -656,19 +670,26 @@ uint32_t LuminaSceneMirror::_material_index(const godot::Ref<godot::Material> &p
     return index;
 }
 
-// Reads every triangle surface. Returns false when there is nothing to mirror: no triangles, or a skinned or
-// blend-shape mesh (not mirrored yet).
+// Reads every triangle surface, a skinned or blend-shape ArrayMesh in its rest pose. Returns false when there is
+// nothing to mirror: no triangles, or a mesh Godot deforms while the RenderingServer can't say how (no patch 0010).
+// r_deforms says whether its instances follow Godot's deformation, which the deform pass reads in Godot's uncompressed
+// 3D vertex layout.
 // An ArrayMesh's arrays come back from the GPU, stalling it, so its format is checked before anything is read.
-bool LuminaSceneMirror::_read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUpload &r_upload) {
-    if (const auto *array_mesh = godot::Object::cast_to<godot::ArrayMesh>(p_mesh.ptr()); array_mesh != nullptr) {
-        if (array_mesh->get_blend_shape_count() > 0) {
+bool LuminaSceneMirror::_read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUpload &r_upload, bool &r_deforms) const {
+    r_deforms = false;
+    const auto *array_mesh = godot::Object::cast_to<godot::ArrayMesh>(p_mesh.ptr());
+    if (array_mesh != nullptr) {
+        bool deforming = array_mesh->get_blend_shape_count() > 0;
+        bool readable = true;
+        for (int32_t s = 0; s < array_mesh->get_surface_count(); ++s) {
+            const int64_t format = array_mesh->surface_get_format(s);
+            deforming = deforming || (format & godot::Mesh::ARRAY_FORMAT_BONES) != 0;
+            readable = readable && (format & (godot::Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES | godot::Mesh::ARRAY_FLAG_USE_2D_VERTICES)) == 0;
+        }
+        if (deforming && !deform_api) {
             return false;
         }
-        for (int32_t s = 0; s < array_mesh->get_surface_count(); ++s) {
-            if ((array_mesh->surface_get_format(s) & godot::Mesh::ARRAY_FORMAT_BONES) != 0) {
-                return false;
-            }
-        }
+        r_deforms = deforming && readable;
     }
     for (int32_t s = 0; s < p_mesh->get_surface_count(); ++s) {
         if (!is_triangle_surface(p_mesh, s)) {
@@ -678,7 +699,7 @@ bool LuminaSceneMirror::_read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUp
         if (arrays.size() != godot::Mesh::ARRAY_MAX) {
             continue;
         }
-        if (arrays[godot::Mesh::ARRAY_BONES].get_type() != godot::Variant::NIL) {
+        if (array_mesh == nullptr && arrays[godot::Mesh::ARRAY_BONES].get_type() != godot::Variant::NIL) {
             return false;   // a PrimitiveMesh with bones, such as the trail meshes
         }
         const godot::PackedVector3Array vertices = arrays[godot::Mesh::ARRAY_VERTEX];
@@ -700,6 +721,11 @@ bool LuminaSceneMirror::_read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUp
 
         SurfaceGeometry geometry;
         geometry.material_slot = static_cast<uint32_t>(s);
+        if (r_deforms) {
+            const int64_t format = array_mesh->surface_get_format(s);
+            geometry.deform.has_normal = (format & godot::Mesh::ARRAY_FORMAT_NORMAL) != 0;
+            geometry.deform.normal_stride = (geometry.deform.has_normal ? 1u : 0u) + ((format & godot::Mesh::ARRAY_FORMAT_TANGENT) != 0 ? 1u : 0u);
+        }
         geometry.corners.reserve(static_cast<size_t>(corner_count) * 3);
         geometry.indices.reserve(static_cast<size_t>(corner_count));
         bool valid = true;
@@ -765,6 +791,11 @@ void LuminaSceneMirror::_apply_on_render_thread() {
         _upload_mesh(upload);
     }
     if (work.has_frame) {
+        ++render_frame;
+        if (!_ensure_deformed_copies(work.frame)) {
+            scene_ready = false;
+            return;
+        }
         // A TLAS build costs CPU time for every instance, most of it inside RenderingDevice::tlas_build (about 3.5 ms
         // for 10,000 on the Tier 2 machine), so a frame whose instances and meshes are as last built keeps its TLAS.
         const bool tlas_current = work.removals.empty() && work.uploads.empty() && tlas.is_valid() &&
@@ -772,7 +803,7 @@ void LuminaSceneMirror::_apply_on_render_thread() {
         scene_ready = _write_frame(work.frame);
         if (scene_ready && !tlas_current) {
             built_instances.clear();   // until a build succeeds
-            scene_ready = _build_tlas(work.frame);
+            scene_ready = _build_tlas(work.frame.instances);
             if (scene_ready) {
                 built_instances = std::move(work.frame.instances);
             }
@@ -837,6 +868,10 @@ void LuminaSceneMirror::_release_on_render_thread() {
         rd_utils::free_rid(rd, mesh.blas);
     }
     render_meshes.clear();
+    deformed.clear();
+    deform_sets.clear();   // freed with the pools and the shader
+    rd_utils::free_compute_stage(rd, deform_pipeline, deform_shader);
+    rd_utils::free_rid(rd, deform_none);
     for (Pool *pool : { &positions, &indices, &attributes, &surfaces }) {
         rd_utils::free_rid(rd, pool->buffer);
         *pool = Pool{};
@@ -884,7 +919,9 @@ void LuminaSceneMirror::_upload_mesh(MeshUpload &p_upload) {
         range.corner_offset = mesh.corner_count;
         range.vertex_offset = mesh.vertex_count;
         range.triangle_count = static_cast<uint32_t>(surface.indices.size() / 3);
+        range.vertex_count = static_cast<uint32_t>(surface.attributes.size() / kAttributeWords);
         range.material_slot = surface.material_slot;
+        range.deform = surface.deform;
         mesh.geometries.push_back(range);
         mesh.corner_count += static_cast<uint32_t>(surface.indices.size());
         mesh.vertex_count += static_cast<uint32_t>(surface.attributes.size() / kAttributeWords);
@@ -968,10 +1005,12 @@ bool LuminaSceneMirror::_repack(uint32_t p_corner_capacity, uint32_t p_vertex_ca
     attributes = new_attributes;
     surfaces = new_surfaces;
     uniforms_dirty = true;
+    deform_sets.clear();       // freed with the old pools
+    built_instances.clear();   // the TLAS reads BLASes rebuilt here
 
     for (auto it = render_meshes.begin(); it != render_meshes.end();) {
         _write_surface_records(it->second);
-        if (_build_blas(it->second)) {
+        if ((it->second.deformed_copy && !it->second.posed) || _build_blas(it->second)) {
             ++it;
         } else {
             godot::UtilityFunctions::push_error("[Prism RP] Lumina scene mirror: a mesh's BLAS failed to rebuild; it is left out.");
@@ -996,7 +1035,8 @@ bool LuminaSceneMirror::_build_blas(RenderMesh &r_mesh) {
         geometry->set_vertex_format(RenderingDevice::DATA_FORMAT_R32G32B32_SFLOAT);
         geometries.push_back(geometry);
     }
-    r_mesh.blas = rd->blas_create(geometries, RenderingDevice::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
+    r_mesh.blas = rd->blas_create(geometries, r_mesh.deformed_copy ? RenderingDevice::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT
+                                                                   : RenderingDevice::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT);
     if (!r_mesh.blas.is_valid()) {
         return false;
     }
@@ -1017,8 +1057,257 @@ void LuminaSceneMirror::_write_surface_records(const RenderMesh &p_mesh) {
         static_cast<uint32_t>(records.size() * sizeof(SurfaceRecord)), vector_bytes(records));
 }
 
+// Gives every deformed instance this frame draws a copy of its mesh in the pools, still without a pose, and drops the
+// copies of instances gone for a while. Done here, before any pass asks for the scene, because making room can repack,
+// and a repack frees the buffers the passes' uniform sets hold.
+bool LuminaSceneMirror::_ensure_deformed_copies(const FrameState &p_frame) {
+    std::vector<DeformedInstance *> new_copies;
+    uint32_t corners = 0;
+    uint32_t vertices = 0;
+    uint32_t geometries = 0;
+    for (const FrameInstance &instance : p_frame.instances) {
+        if (!instance.deformed.is_valid()) {
+            continue;
+        }
+        DeformedInstance &entry = deformed[instance.deformed.get_id()];
+        entry.instance = instance.deformed;
+        entry.last_used_frame = render_frame;
+        if (entry.source_mesh_id == instance.mesh_id && render_meshes.contains(entry.copy_id)) {
+            continue;
+        }
+        _remove_mesh(entry.copy_id);   // its mesh changed, or its copy's BLAS failed in a repack
+        entry.copy_id = 0;
+        entry.source_mesh_id = instance.mesh_id;
+        const auto source = render_meshes.find(instance.mesh_id);
+        if (source == render_meshes.end()) {
+            continue;   // its upload failed
+        }
+        corners += source->second.corner_count;
+        vertices += source->second.vertex_count;
+        geometries += static_cast<uint32_t>(source->second.geometries.size());
+        new_copies.push_back(&entry);   // unordered_map keeps its elements in place
+    }
+    _drop_deformed_copies();
+    if (new_copies.empty()) {
+        return true;
+    }
+    if (!_ensure_pool_space(corners, vertices, geometries)) {
+        return false;
+    }
+    for (DeformedInstance *entry : new_copies) {
+        // Looked up after the repack, which moves the mesh, and drops it if its BLAS fails to rebuild.
+        const auto found = render_meshes.find(entry->source_mesh_id);
+        if (found == render_meshes.end()) {
+            continue;   // its copy_id stays 0, so the next frame tries again
+        }
+        const RenderMesh &source = found->second;
+        RenderMesh copy;
+        copy.deformed_copy = true;
+        copy.corner_base = positions.used;
+        copy.corner_count = source.corner_count;
+        copy.vertex_base = attributes.used;
+        copy.vertex_count = source.vertex_count;
+        copy.surface_base = surfaces.used;
+        copy.geometries = source.geometries;
+        positions.used += copy.corner_count;
+        indices.used += copy.corner_count;
+        attributes.used += copy.vertex_count;
+        surfaces.used += static_cast<uint32_t>(copy.geometries.size());
+        _write_surface_records(copy);
+        entry->versions.assign(copy.geometries.size(), 0);
+        entry->copy_id = next_copy_id++;
+        render_meshes.emplace(entry->copy_id, std::move(copy));
+    }
+    return true;
+}
+
+// Copies of instances not drawn for a while leave, their pool ranges holes until the next repack. Uniform sets of
+// Godot buffers that are gone were freed along with them.
+void LuminaSceneMirror::_drop_deformed_copies() {
+    for (auto it = deformed.begin(); it != deformed.end();) {
+        if (render_frame - it->second.last_used_frame > kUnusedFramesBeforeDrop) {
+            _remove_mesh(it->second.copy_id);
+            it = deformed.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = deform_sets.begin(); it != deform_sets.end();) {
+        it = rd->uniform_set_is_valid(it->second) ? std::next(it) : deform_sets.erase(it);
+    }
+}
+
+// Render thread, at the first request of a frame: by then Godot has skinned what this frame draws. Copies every pose
+// that changed, rebuilds those BLASes, then the TLAS. Frees nothing, so the uniform sets handed out stay valid.
+void LuminaSceneMirror::_update_deformed() {
+    if (deformed_frame == render_frame || deformed.empty()) {
+        return;
+    }
+    deformed_frame = render_frame;
+    if (!_ensure_deform_pipeline()) {
+        return;
+    }
+    ScopedPassTimer timer("lumina_scene_deform", godot::Color(0.45f, 0.70f, 0.35f, 1.0f));
+    deform_dispatches.clear();
+    deform_builds.clear();
+    bool retrace = false;
+    for (auto &[instance_id, entry] : deformed) {
+        if (entry.last_used_frame != render_frame) {
+            continue;   // not in this frame's scene; its instance may be gone
+        }
+        if (const auto copy = render_meshes.find(entry.copy_id); copy != render_meshes.end()) {
+            retrace = _queue_deform(entry, copy->second) || retrace;
+        }
+    }
+    if (!deform_dispatches.empty()) {
+        // No two dispatches write the same range or read one another writes, so they share a list without barriers
+        // between them, as Godot's own skinning pass does.
+        const int64_t list = rd->compute_list_begin();
+        rd->compute_list_bind_compute_pipeline(list, deform_pipeline);
+        for (const DeformDispatch &dispatch : deform_dispatches) {
+            const godot::PackedByteArray push = rd_utils::make_push_constant_bytes(dispatch.push);
+            rd->compute_list_bind_uniform_set(list, dispatch.set, 0);
+            rd->compute_list_set_push_constant(list, push, static_cast<uint32_t>(push.size()));
+            rd->compute_list_dispatch(list, dispatch.groups, 1, 1);
+        }
+        rd->compute_list_end();
+    }
+    for (auto [entry, copy] : deform_builds) {
+        retrace = true;
+        if (copy->blas.is_valid() ? rd->blas_build(copy->blas) == godot::OK : _build_blas(*copy)) {
+            copy->posed = true;
+            continue;
+        }
+        rd_utils::free_rid(rd, copy->blas);
+        copy->posed = false;
+        std::fill(entry->versions.begin(), entry->versions.end(), 0);
+        godot::UtilityFunctions::push_error("[Prism RP] Lumina scene mirror: a deformed instance's BLAS failed to build; it traces its rest pose.");
+    }
+    if (retrace) {
+        // The instances apply built the TLAS from, so their count fits the TLAS and the instance buffer the uniform sets
+        // hold: a copy only takes the place of its shared mesh, so no instance that was left out comes in.
+        scene_ready = !built_instances.empty() && _build_tlas(built_instances);
+        if (!scene_ready) {
+            built_instances.clear();   // the next frame builds it again
+        }
+    }
+}
+
+bool LuminaSceneMirror::_ensure_deform_pipeline() {
+    if (deform_pipeline.is_valid()) {
+        return true;
+    }
+    if (deform_failed) {
+        return false;
+    }
+    deform_failed = !rd_utils::build_compute_stage(rd, "res://addons/prism_rp/shaders/lumina/lumina_scene_deform.comp.glsl",
+            "lumina_scene_deform", deform_shader, deform_pipeline);
+    if (!deform_failed) {
+        deform_none = rd->storage_buffer_create(16);
+        deform_failed = !deform_none.is_valid();
+    }
+    if (deform_failed) {
+        rd_utils::free_compute_stage(rd, deform_pipeline, deform_shader);
+        rd_utils::free_rid(rd, deform_none);
+        WARN_PRINT_ONCE("[Prism RP] Lumina scene mirror: the deform pass failed to build; skinned and blend-shape meshes stay in their rest pose.");
+    }
+    return !deform_failed;
+}
+
+// The deform pass's set for one of Godot's deformed buffers (or none), with the pools.
+godot::RID LuminaSceneMirror::_deform_set(const godot::RID &p_deformed_buffer) {
+    godot::RID &set = deform_sets[p_deformed_buffer.is_valid() ? p_deformed_buffer.get_id() : 0];
+    if (!set.is_valid() || !rd->uniform_set_is_valid(set)) {
+        godot::TypedArray<godot::RDUniform> set_uniforms;
+        set_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_deformed_buffer.is_valid() ? p_deformed_buffer : deform_none));
+        set_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 1, positions.buffer));
+        set_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 2, indices.buffer));
+        set_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 3, attributes.buffer));
+        set = rd->uniform_set_create(set_uniforms, deform_shader, 0);
+    }
+    return set;
+}
+
+// Queues the copies that bring one instance up to Godot's pose. Its first pose fills the whole copy from the shared
+// mesh, surfaces Godot doesn't deform included; after that only the surfaces whose version moved are copied again, in
+// place. Returns whether the instance goes back to tracing its shared mesh, which the TLAS must be built again for.
+bool LuminaSceneMirror::_queue_deform(DeformedInstance &r_entry, RenderMesh &r_copy) {
+    godot::RenderingServer *rs = godot::RenderingServer::get_singleton();
+    deform_versions.resize(r_copy.geometries.size());
+    bool deformed_any = false;
+    for (size_t g = 0; g < r_copy.geometries.size(); ++g) {
+        deform_versions[g] = static_cast<uint64_t>(static_cast<int64_t>(
+                rs->call(deform_version_method, r_entry.instance, static_cast<int64_t>(r_copy.geometries[g].material_slot))));
+        deformed_any = deformed_any || deform_versions[g] != 0;
+    }
+    if (!deformed_any) {
+        // Godot doesn't deform it: not yet, or no more (its skeleton went, or Godot made its mesh instance again and
+        // hasn't skinned it yet). It traces the shared rest pose until Godot does.
+        if (!r_copy.posed) {
+            return false;
+        }
+        r_copy.posed = false;
+        std::fill(r_entry.versions.begin(), r_entry.versions.end(), 0);
+        return true;
+    }
+    const RenderMesh *source = &r_copy;
+    if (!r_copy.posed) {
+        const auto shared = render_meshes.find(r_entry.source_mesh_id);
+        if (shared == render_meshes.end()) {
+            return false;
+        }
+        source = &shared->second;
+    }
+    bool queued = false;
+    for (size_t g = 0; g < r_copy.geometries.size(); ++g) {
+        const GeometryRange &range = r_copy.geometries[g];
+        if (r_copy.posed && deform_versions[g] == r_entry.versions[g]) {
+            continue;
+        }
+        const godot::RID buffer = deform_versions[g] != 0
+            ? static_cast<godot::RID>(rs->call(deform_buffer_method, r_entry.instance, static_cast<int64_t>(range.material_slot)))
+            : godot::RID();
+        if (r_copy.posed && !buffer.is_valid()) {
+            continue;   // this surface is no longer deformed while others are: it keeps its last pose
+        }
+        DeformDispatch dispatch;
+        dispatch.set = _deform_set(buffer);
+        DeformPushConstants &push = dispatch.push;
+        push.src_corner_base = source->corner_base + range.corner_offset;
+        push.dst_corner_base = r_copy.corner_base + range.corner_offset;
+        push.corner_count = range.triangle_count * 3;
+        push.src_vertex_base = source->vertex_base + range.vertex_offset;
+        push.dst_vertex_base = r_copy.vertex_base + range.vertex_offset;
+        push.vertex_count = range.vertex_count;
+        push.normal_offset = range.vertex_count * 3;
+        push.normal_stride = range.deform.normal_stride;
+        push.flags = buffer.is_valid() ? kDeformFromGodot | (range.deform.has_normal ? kDeformHasNormal : 0u) : 0u;
+        dispatch.groups = (std::max(push.corner_count, push.vertex_count) + 63) / 64;
+        deform_dispatches.push_back(dispatch);
+        r_entry.versions[g] = deform_versions[g];
+        queued = true;
+    }
+    if (queued) {
+        deform_builds.emplace_back(&r_entry, &r_copy);
+    }
+    return false;
+}
+
+// The mesh an instance traces: its deformed copy once that holds a pose, else the shared mesh.
+const LuminaSceneMirror::RenderMesh *LuminaSceneMirror::_traced_mesh(const FrameInstance &p_instance) const {
+    if (p_instance.deformed.is_valid()) {
+        if (const auto entry = deformed.find(p_instance.deformed.get_id());
+                entry != deformed.end() && entry->second.source_mesh_id == p_instance.mesh_id) {
+            if (const auto copy = render_meshes.find(entry->second.copy_id); copy != render_meshes.end() && copy->second.posed) {
+                return &copy->second;
+            }
+        }
+    }
+    const auto mesh = render_meshes.find(p_instance.mesh_id);
+    return mesh != render_meshes.end() ? &mesh->second : nullptr;
+}
+
 bool LuminaSceneMirror::_write_frame(const FrameState &p_frame) {
-    ++render_frame;
     std::vector<MaterialRecord> records;
     records.reserve(p_frame.materials.size());
     for (const FrameMaterial &material : p_frame.materials) {
@@ -1122,12 +1411,12 @@ bool LuminaSceneMirror::_ensure_buffer(godot::RID &r_buffer, uint32_t &r_capacit
     return r_buffer.is_valid();
 }
 
-bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
+bool LuminaSceneMirror::_build_tlas(const std::vector<FrameInstance> &p_instances) {
     std::vector<InstanceRecord> records;
-    records.reserve(p_frame.instances.size());
-    for (const FrameInstance &instance : p_frame.instances) {
-        const auto mesh = render_meshes.find(instance.mesh_id);
-        if (mesh == render_meshes.end()) {
+    records.reserve(p_instances.size());
+    for (const FrameInstance &instance : p_instances) {
+        const RenderMesh *mesh = _traced_mesh(instance);
+        if (mesh == nullptr) {
             continue;   // its upload failed
         }
         const size_t n = records.size();
@@ -1140,8 +1429,8 @@ bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
         // Each setter is a call into the engine, so an entry only gets the values that changed since it was last used.
         const godot::Ref<godot::RDAccelerationStructureInstance> &entry = tlas_instance_pool[n];
         PoolValues &held = tlas_pool_values[n];
-        if (held.blas != mesh->second.blas) {
-            entry->set_blas(held.blas = mesh->second.blas);
+        if (held.blas != mesh->blas) {
+            entry->set_blas(held.blas = mesh->blas);
         }
         if (held.transform != instance.transform) {
             entry->set_transform(held.transform = instance.transform);
@@ -1153,7 +1442,7 @@ bool LuminaSceneMirror::_build_tlas(const FrameState &p_frame) {
             entry->set_flags(held.flags = instance.flags);
         }
         InstanceRecord record;
-        record.surface_base = mesh->second.surface_base;
+        record.surface_base = mesh->surface_base;
         record.material_base = instance.material_base;
         record.color_rg = instance.color_rg;
         record.color_ba = instance.color_ba;

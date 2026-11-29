@@ -19,6 +19,7 @@ INCLUDE_DIR = SHADER_ROOT / "include"
 CHRONOS_H = REPO / "addons/prism_rp/include/prism_rp/chronos_vpu_effect.h"
 LUMINA_H = REPO / "addons/prism_rp/include/prism_rp/lumina_cascades_effect.h"
 RD_UTILS_H = REPO / "addons/prism_rp/include/prism_rp/prism_rd_utils.h"
+MIRROR_H = REPO / "addons/prism_rp/include/prism_rp/lumina_scene_mirror.h"
 
 SHADER_TO_STRUCT = {
     "chronos_dilate_velocity": (CHRONOS_H, "DilateVelocityPushConstants"),
@@ -43,6 +44,7 @@ SHADER_TO_STRUCT = {
     "lumina_ws_update_rt": (LUMINA_H, "WorldPushConstants"),
     "lumina_ws_irradiance": (LUMINA_H, "WorldPushConstants"),
     "lumina_ws_merge": (LUMINA_H, "WorldPushConstants"),
+    "lumina_scene_deform": (MIRROR_H, "DeformPushConstants"),
 }
 
 # Track B drafts (visibility buffer, virtual shadow pages; see docs/TRACK_B_SHADERS.md). No C++ dispatches
