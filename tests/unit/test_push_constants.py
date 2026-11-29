@@ -1,4 +1,4 @@
-"""Every compute shader's push-constant block must match the C++ struct the effect uploads.
+"""Every compute shader's push-constant block, or uniform block, must match the C++ struct the host uploads.
 
 Godot rejects a push-constant upload whose size differs from the shader's block, and a mismatch in
 layout silently scrambles parameters. The shader side comes from glslang's reflection; the C++ side
@@ -20,6 +20,7 @@ CHRONOS_H = REPO / "addons/prism_rp/include/prism_rp/chronos_vpu_effect.h"
 LUMINA_H = REPO / "addons/prism_rp/include/prism_rp/lumina_cascades_effect.h"
 RD_UTILS_H = REPO / "addons/prism_rp/include/prism_rp/prism_rd_utils.h"
 MIRROR_H = REPO / "addons/prism_rp/include/prism_rp/lumina_scene_mirror.h"
+TRACK_B_RASTER_H = REPO / "engine/modules/prism_rp/prism_track_b_raster.h"
 
 SHADER_TO_STRUCT = {
     "chronos_dilate_velocity": (CHRONOS_H, "DilateVelocityPushConstants"),
@@ -45,14 +46,19 @@ SHADER_TO_STRUCT = {
     "lumina_ws_irradiance": (LUMINA_H, "WorldPushConstants"),
     "lumina_ws_merge": (LUMINA_H, "WorldPushConstants"),
     "lumina_scene_deform": (MIRROR_H, "DeformPushConstants"),
+    "vis_hi_z_build": (TRACK_B_RASTER_H, "HiZPushConstants"),
+    "vis_debug_view": (TRACK_B_RASTER_H, "DebugViewPushConstants"),
+}
+
+# Shaders whose parameters come in a uniform buffer instead: (header, struct, block name in the shader).
+SHADER_TO_UBO = {
+    "vis_cull_meshlets": (TRACK_B_RASTER_H, "VisibilityCullUBO", "CullUniformBlock"),
 }
 
 # Track B drafts (visibility buffer, virtual shadow pages; see docs/TRACK_B_SHADERS.md). No C++ dispatches
 # them yet, so there is no struct to compare against. When host code for one lands, move it from here to
-# SHADER_TO_STRUCT; test_unhosted_list_is_current fails until you do.
+# SHADER_TO_STRUCT or SHADER_TO_UBO; test_unhosted_list_is_current fails until you do.
 UNHOSTED = {
-    "vis_cull_meshlets",
-    "vis_hi_z_build",
     "vis_shade_materials",
     "vis_tile_classify",
     "vsp_clear_pages",
@@ -73,34 +79,57 @@ def cpp_struct_sizes(header: Path) -> dict[str, int]:
     return {name: int(size) for name, size in re.findall(r"static_assert\(sizeof\((\w+)\)\s*==\s*(\d+)\)", header.read_text())}
 
 
-def shader_push_constant_size(shader: Path) -> int:
-    out = subprocess.run(
+def reflection(shader: Path) -> str:
+    return subprocess.run(
         ["glslangValidator", "-V", "-q", "--target-env", "vulkan1.3", "-S", "comp", f"-I{INCLUDE_DIR}", str(shader), "-o", "/dev/null"],
         capture_output=True, text=True, check=True,
     ).stdout
-    m = re.search(r"^\s*\w*PushConstants: .*?size (\d+)", out, re.M)
+
+
+def shader_push_constant_size(shader: Path) -> int:
+    m = re.search(r"^\s*\w*PushConstants: .*?size (\d+)", reflection(shader), re.M)
     assert m, f"no PushConstants block reflected for {shader.name}"
     return int(m.group(1))
 
 
+def shader_uniform_block_size(shader: Path, block: str) -> int:
+    m = re.search(rf"^\s*{block}: .*?size (\d+)", reflection(shader), re.M)
+    assert m, f"no {block} uniform block reflected for {shader.name}"
+    return int(m.group(1))
+
+
+def stem(shader: Path) -> str:
+    return shader.name.removesuffix(".comp.glsl")
+
+
 def test_every_shader_is_mapped():
-    unmapped = [s.name for s in SHADERS if s.name.removesuffix(".comp.glsl") not in SHADER_TO_STRUCT]
-    assert not unmapped, f"add these shaders to SHADER_TO_STRUCT: {unmapped}"
+    unmapped = [s.name for s in SHADERS if stem(s) not in SHADER_TO_STRUCT and stem(s) not in SHADER_TO_UBO]
+    assert not unmapped, f"add these shaders to SHADER_TO_STRUCT or SHADER_TO_UBO: {unmapped}"
 
 
 def test_unhosted_list_is_current():
     stems = {p.name.removesuffix(".comp.glsl") for p in ALL_SHADERS}
     assert UNHOSTED <= stems, f"UNHOSTED names shaders that don't exist: {sorted(UNHOSTED - stems)}"
-    assert not UNHOSTED & SHADER_TO_STRUCT.keys(), f"in both UNHOSTED and SHADER_TO_STRUCT: {sorted(UNHOSTED & SHADER_TO_STRUCT.keys())}"
+    mapped = SHADER_TO_STRUCT.keys() | SHADER_TO_UBO.keys()
+    assert not UNHOSTED & mapped, f"in both UNHOSTED and a mapping: {sorted(UNHOSTED & mapped)}"
     cpp = "\n".join(p.read_text() for p in CPP_SOURCES)
     hosted = sorted(s for s in UNHOSTED if f"{s}.comp.glsl" in cpp)
-    assert not hosted, f"C++ now loads {hosted}: move them from UNHOSTED to SHADER_TO_STRUCT"
+    assert not hosted, f"C++ now loads {hosted}: move them from UNHOSTED to SHADER_TO_STRUCT or SHADER_TO_UBO"
 
 
 @pytest.mark.skipif(shutil.which("glslangValidator") is None, reason="glslangValidator not installed")
-@pytest.mark.parametrize("shader", SHADERS, ids=lambda p: p.name)
+@pytest.mark.parametrize("shader", [s for s in SHADERS if stem(s) in SHADER_TO_STRUCT], ids=lambda p: p.name)
 def test_push_constant_size_matches_cpp(shader):
-    header, struct = SHADER_TO_STRUCT[shader.name.removesuffix(".comp.glsl")]
+    header, struct = SHADER_TO_STRUCT[stem(shader)]
     sizes = cpp_struct_sizes(header)
     assert struct in sizes, f"{struct} has no static_assert(sizeof(...)) in {header.name}"
     assert shader_push_constant_size(shader) == sizes[struct]
+
+
+@pytest.mark.skipif(shutil.which("glslangValidator") is None, reason="glslangValidator not installed")
+@pytest.mark.parametrize("shader", [s for s in SHADERS if stem(s) in SHADER_TO_UBO], ids=lambda p: p.name)
+def test_uniform_block_size_matches_cpp(shader):
+    header, struct, block = SHADER_TO_UBO[stem(shader)]
+    sizes = cpp_struct_sizes(header)
+    assert struct in sizes, f"{struct} has no static_assert(sizeof(...)) in {header.name}"
+    assert shader_uniform_block_size(shader, block) == sizes[struct]

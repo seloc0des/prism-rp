@@ -90,20 +90,26 @@ void main() {
     if (tid < prim_count) {
         uint packed_tri = b_meshlet_triangles[m.triangle_offset + tid];
         uvec3 idx = uvec3(packed_tri & 0xFFu, (packed_tri >> 8u) & 0xFFu, (packed_tri >> 16u) & 0xFFu);
-        gl_PrimitiveTriangleIndicesEXT[tid] = idx;
 
         vec4 p0 = s_clip_pos[idx.x];
         vec4 p1 = s_clip_pos[idx.y];
         vec4 p2 = s_clip_pos[idx.z];
 
-        // Only when all corners are in front of the camera; otherwise the hardware clips it.
-        bool culled = false;
+        bool two_sided = (inst.flags & PRISM_INSTANCE_FLAG_TWO_SIDED) != 0u;
+        bool mirrored  = prism_det3(mat3(inst.world_from_local)) < 0.0;
+        bool culled;
         if (p0.w > 0.0 && p1.w > 0.0 && p2.w > 0.0) {
-            bool two_sided = (inst.flags & PRISM_INSTANCE_FLAG_TWO_SIDED) != 0u;
-            bool mirrored  = prism_det3(mat3(inst.world_from_local)) < 0.0;
             culled = vis_triangle_culled(p0.xy / p0.w, p1.xy / p1.w, p2.xy / p2.w, two_sided, mirrored);
+        } else {
+            // A corner behind the camera: the hardware clips the triangle, but its facing has to come from the
+            // homogeneous determinant, which has the sign of the NDC area when every w is positive and stays right
+            // across w = 0.
+            float facing = prism_det3(mat3(p0.xyw, p1.xyw, p2.xyw));
+            culled = !two_sided && (mirrored ? facing > 0.0 : facing < 0.0);
         }
-        gl_MeshPrimitivesEXT[tid].gl_CullPrimitiveEXT = culled;
+        // A culled triangle collapses to one vertex, which covers no pixel. gl_CullPrimitiveEXT would say the same,
+        // but lavapipe's LLVM 15 backend aborts on a computed value there ("Cannot emit physreg copy instruction").
+        gl_PrimitiveTriangleIndicesEXT[tid] = culled ? uvec3(idx.x) : idx;
         v_prim_meta[tid] = uvec3(vis.instance_id, vis.meshlet_local_id, tid);
     }
 }

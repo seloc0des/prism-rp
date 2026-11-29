@@ -65,10 +65,10 @@ index 2397824..d8a30de 100644
  		StringName albedo;
  		StringName specular;
 diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-index dc6a855..c300983 100644
+index dc6a855..e8042b8 100644
 --- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
 +++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-@@ -761,6 +761,24 @@ public:
+@@ -761,6 +761,38 @@ public:
  	// Prism RP: the Track B renderer calls this when it's active, before any mesh loads. Without it nothing is
  	// uploaded, the editor keeps the data only to save it, and a build without the editor drops it on load.
  	void track_b_enable_uploads() { track_b_uploads.set(); }
@@ -89,6 +89,20 @@ index dc6a855..c300983 100644
 +		r_ranges.meshlet_count = track_b->header.meshlet_count;
 +		r_ranges.vertex_offset = track_b->ranges[TRACK_B_POOL_VERTICES].offset;
 +		return true;
++	}
++	// The scene-wide buffers themselves. A pool's buffer is replaced when it grows, so read these every frame. RID()
++	// until the first upload.
++	struct TrackBBuffers {
++		RID meshlets;
++		RID meshlet_vertices;
++		RID meshlet_triangles;
++		RID positions;
++		RID attributes;
++	};
++	TrackBBuffers track_b_get_buffers() const {
++		return { track_b_pools[TRACK_B_POOL_MESHLETS].buffers[0], track_b_pools[TRACK_B_POOL_MESHLET_VERTICES].buffers[0],
++			track_b_pools[TRACK_B_POOL_MESHLET_TRIANGLES].buffers[0], track_b_pools[TRACK_B_POOL_VERTICES].buffers[0],
++			track_b_pools[TRACK_B_POOL_VERTICES].buffers[1] };
 +	}
  	void _multimesh_get_motion_vectors_offsets(RID p_multimesh, uint32_t &r_current_offset, uint32_t &r_prev_offset);
  	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);

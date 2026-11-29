@@ -60,24 +60,25 @@ objects() {
 check() {
   local scene="$1"
   shift
-  rm -f "$WORK/dump.json" "$WORK/expected.json"
+  rm -rf "$WORK/dump" "$WORK/expected.json"
+  mkdir -p "$WORK/dump"
   run "$scene with Track B off" "${WRAP[@]}" "$GODOT" "${VULKAN[@]}" --path "$PROJECT" -- --prism-trackb=off "$@"
   no_validation_errors "$scene with Track B off"
   local off
   off=$(objects)
 
   run "$scene with Track B forced on" "${WRAP[@]}" "$GODOT" "${VULKAN[@]}" --path "$PROJECT" \
-    -- --prism-trackb=force --prism-trackb-dump="$WORK/dump.json" --expected="$WORK/expected.json" "$@"
+    -- --prism-trackb=force --prism-trackb-dump="$WORK/dump" --expected="$WORK/expected.json" "$@"
   no_validation_errors "$scene with Track B forced on"
   grep -q "^\[Prism RP\] Track B took a 320x180 view\.$" "$LOG" || fail "Track B didn't take $scene's view"
   local on
   on=$(objects)
 
-  if [[ -z "$off" || -z "$on" || ! -s "$WORK/dump.json" || ! -s "$WORK/expected.json" ]]; then
+  if [[ -z "$off" || -z "$on" || ! -s "$WORK/dump/scene.json" || ! -s "$WORK/expected.json" ]]; then
     fail "$scene didn't report its objects, or wrote no dump"
     return
   fi
-  python3 "$DIR/check_track_b_scene.py" "$WORK/expected.json" "$WORK/dump.json" "$off" "$on" \
+  python3 "$DIR/check_track_b_scene.py" "$WORK/expected.json" "$WORK/dump/scene.json" "$off" "$on" \
     || fail "$scene's packed buffers or object counts are wrong"
 }
 

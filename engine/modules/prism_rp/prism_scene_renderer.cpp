@@ -6,13 +6,13 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 // The compositor creates mesh storage before the scene renderer, so this runs before any mesh loads.
-PrismSceneRenderer::PrismSceneRenderer(bool p_track_b_enabled, const String &p_dump_path) :
-		track_b_enabled(p_track_b_enabled), dump_path(p_dump_path) {
-	if (track_b_enabled) {
+PrismSceneRenderer::PrismSceneRenderer(const Options &p_options) :
+		options(p_options) {
+	if (options.track_b_enabled) {
 		RendererRD::MeshStorage::get_singleton()->track_b_enable_uploads();
 	}
-	if (track_b_enabled && !dump_path.is_empty()) {
-		print_line(vformat("[Prism RP] Track B writes its packed buffers to %s.", dump_path));
+	if (options.track_b_enabled && !options.dump_dir.is_empty()) {
+		print_line(vformat("[Prism RP] Track B writes its packed buffers to %s.", options.dump_dir));
 	}
 }
 
@@ -25,16 +25,23 @@ const char *PrismSceneRenderer::_ineligible_reason(const RenderDataRD *p_render_
 	if (p_render_data->scene_data->view_count != 1) {
 		return "it has more than one view";
 	}
+	// Forward+ swaps which faces it culls then; Track B's mesh shader decides facing from the instance alone.
+	if (p_render_data->scene_data->cam_transform.basis.determinant() < 0) {
+		return "its camera is mirrored";
+	}
 	return nullptr;
 }
 
 bool PrismSceneRenderer::_track_b_begin_render(RenderDataRD *p_render_data) {
-	if (!track_b_enabled) {
+	if (!options.track_b_enabled) {
 		return false;
 	}
 
 	const Size2i size = p_render_data->render_buffers->get_internal_size();
 	const char *reason = _ineligible_reason(p_render_data);
+	if (reason == nullptr && !track_b_raster.initialize()) {
+		reason = "its shaders don't compile";
+	}
 	if (reason != nullptr) {
 		if (!reported_leaving) {
 			print_line(vformat("[Prism RP] Track B left a %dx%d view to Forward+: %s.", size.x, size.y, reason));
@@ -67,6 +74,9 @@ RID PrismSceneRenderer::_surface_material(const GeometryInstanceForwardClustered
 }
 
 bool PrismSceneRenderer::_track_b_claim_surface(GeometryInstanceForwardClustered *p_instance, GeometryInstanceSurfaceDataCache *p_surface) {
+	if (options.own_nothing) {
+		return false;
+	}
 	// Instances Track B can't draw the way Forward+ does: MultiMesh and particles, skinned and blend-shape meshes
 	// (those have a mesh instance), lightmapped ones, and those with a material overlay drawn over the surface.
 	const RenderGeometryInstanceBase::Data *data = p_instance->data;
@@ -84,8 +94,15 @@ bool PrismSceneRenderer::_track_b_claim_surface(GeometryInstanceForwardClustered
 }
 
 void PrismSceneRenderer::_track_b_render_geometry(RenderDataRD *p_render_data) {
-	if (!dump_path.is_empty()) {
+	track_b_raster.render(p_render_data, track_b_scene, options.dump_dir);
+	if (!options.dump_dir.is_empty()) {
 		_write_dump();
+	}
+}
+
+void PrismSceneRenderer::_track_b_render_shading(RenderDataRD *p_render_data) {
+	if (options.debug_view != PrismTrackBRaster::DEBUG_VIEW_OFF && !track_b_scene.get_instances().is_empty()) {
+		track_b_raster.render_debug_view(p_render_data, options.debug_view);
 	}
 }
 
@@ -95,7 +112,8 @@ void PrismSceneRenderer::_write_dump() {
 		return;
 	}
 	last_dump = dump;
-	Ref<FileAccess> file = FileAccess::open(dump_path, FileAccess::WRITE);
-	ERR_FAIL_COND_MSG(file.is_null(), vformat("[Prism RP] Can't write Track B's packed buffers to %s.", dump_path));
+	const String path = options.dump_dir.path_join("scene.json");
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+	ERR_FAIL_COND_MSG(file.is_null(), vformat("[Prism RP] Can't write Track B's packed buffers to %s.", path));
 	file->store_string(dump);
 }
