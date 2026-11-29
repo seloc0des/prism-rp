@@ -782,6 +782,51 @@ but instances, and matches Godot's unshaded view on every pixel each time; the b
 MultiMesh loaded from a scene keeps no copy on the CPU, and reading its buffer would read it back from the GPU every
 frame, so the mirror reads one instance first, which makes Godot keep the copy as setting instances one by one does.
 
+**Skinned and blend-shape meshes in the scene mirror (2026-11-28).** Animated characters are in Lumina's ray-traced
+scene now, in the pose Godot draws them in. Engine patch 0010 lets an extension read what Godot's skinning pass wrote:
+`RenderingServer.instance_get_deformed_surface_buffer` gives the buffer one surface of a mesh instance was skinned into
+(one of two when motion vectors are on) and `instance_get_deformed_surface_version` the frame it was written. Both work
+on the render thread only, so a call during the draw never flushes commands queued for the next frame. Every
+MeshInstance3D drawing a skinned or blend-shape ArrayMesh gets a copy of that mesh of its own in the mirror's pools.
+The first time Lumina asks for the scene in a frame, Godot has already skinned everything the frame draws. The mirror
+then compares each copy's version with Godot's, copies the instances that changed with a compute pass
+(`lumina_scene_deform`: positions and normals from Godot's buffer, UVs and colours from the rest pose), rebuilds
+their BLASes, built for speed of building, and then the TLAS. Nothing is freed at that point, since the passes may
+already hold the scene's uniform set; copies get their room in the pools at the start of the frame instead. An
+instance Godot hasn't skinned yet traces the shared rest-pose BLAS.
+
+The scene-mirror engine test adds two columns skinned to one mesh, each on a skeleton of its own (one textured with
+bands to show the copied UVs), and a vertex-coloured panel with a blend shape, all posed from the first phase. They
+pose again among phase B's changes, come back posed after the mirror releases and starts again, and in a new phase E
+nothing changes but the poses. The ray-traced albedo matches the unshaded view to one pixel in every phase; main's
+build differs on 1,329 to 1,495. Two things in the test are easy to get wrong. A MeshInstance3D made in code has an
+empty skeleton path in 4.7 and draws its mesh unskinned, so the first draft matched without testing skinning at all.
+And a minified, mipmapped texture on a thin skinned column differs between the views at grazing angles, where the
+rasterizer filters anisotropically and the rays pick a mip by cone, so the bands have no mipmaps and only change along
+the column.
+
+Reading Godot's buffer in that compute pass, after the frame's draws had read it as vertex input, set off a validation
+error (VUID-vkCmdPipelineBarrier-srcAccessMask-02815). For two different reads of a buffer, RenderingDevice's graph put
+the first read's access into the barrier but not that read's stage, since the second read doesn't wait on the first.
+The access was the wrong one anyway: the second read needs the frame's last write made visible, and gets that now
+(patch 0011). Stock Godot only reaches this case when a buffer is read two different ways in one frame.
+
+Costs on the Tier 2 machine: the five benchmark scenes, none of them skinned, time the same as main's build
+(`compare_builds.py`; scene 03 settled over five rounds at 2.18 ms against 2.19), and Gate 2 scores the same (25.52 dB
+fitted on the Cornell box, 33.74 on Sponza). A character that moves costs GPU time every frame it moves: in a scratch
+scene of tubes of 8,192 triangles re-posed every frame, `lumina_scene_deform` took 0.46 ms for 16 and 1.67 ms for 64,
+about 0.03 ms each, and the viewport's CPU time didn't change. The pass counts toward Lumina's budget, and its copies,
+BLAS builds and TLAS build aren't timed apart. At 64 tubes it rebuilds 524,288 triangles a frame, so a BLAS refit in
+place of the full build (RenderingDevice only builds from scratch) is the first thing to try if crowds need it. A
+character that holds still costs nothing.
+
+Limits: Godot skins only what it draws, in a camera or a shadow, so a character off screen keeps the last pose it was
+drawn in, and the GI sees it there until it comes back. Only the first viewport to ask in a frame brings poses in, so
+a character seen only in a later viewport is a frame late. A copy costs 16 bytes per triangle corner and 16 per
+vertex, on top of the shared mesh, whether or not the instance moves; an instance of a skinned mesh without a skeleton
+path traces the shared mesh and gets none. A deforming mesh with compressed vertex attributes stays in its rest pose;
+Godot's importers never compress one.
+
 The foliage scene's leaves are in its GI now, at a price. The albedo rays find them (0.08 ms before, 0.28 to 0.30
 now), most of it spent walking the BVH through hundreds of overlapping leaf cards: counting them opaque inside the
 depth window saved only 0.05 ms, so the alpha test stays. The world cache's rays stop and bounce on them (0.25 to 0.35
@@ -828,9 +873,8 @@ MultiMesh such as grass out of the mirror.
      templates;
    - on the custom build, what's left of Gate 2's images: Sponza's back wall, 1.6 to 1.9x its first bounce from the
      screen trace and the cache alike; the Cornell box's later bounces, 0.73x the reference's; the 0.4 dB the lone
-     probes and the cheaper top level cost Sponza; skinned and blend-shape geometry in the scene mirror;
-     the mirror's albedo in the composite too, where the proxy still shades the final image; and a specular term so
-     metals reflect bounced light, to finish Gate 2;
+     probes and the cheaper top level cost Sponza; the mirror's albedo in the composite too, where the proxy still
+     shades the final image; and a specular term so metals reflect bounced light, to finish Gate 2;
    - Track B wired up for Gates 3 and 4, then Gate 5.
 
 ## Custom Godot build (decided 2026-11-19)
@@ -857,18 +901,24 @@ State on 2026-11-20:
   whole instead of field by field into mapped memory, and each BLAS's address looked up once, so 10,000 instances
   take 0.15 ms instead of 3.5), 0009 Track B meshlets in the mesh (an optional block of baked meshlet data in each
   saved surface, which stock Godot ignores, checked on load and, while Track B is active, uploaded by mesh storage
-  into scene-wide buffers on the render thread; a game with Track B off drops it on load).
+  into scene-wide buffers on the render thread; a game with Track B off drops it on load), 0010 deformed surfaces
+  for extensions (`RenderingServer.instance_get_deformed_surface_buffer` and `_version`: on the render thread, the
+  buffer Godot's skinning and blend-shape pass last wrote one surface of a mesh instance into, and the frame it did),
+  0011 a RenderingDevice barrier fix (a buffer read one way after it was read another way in the same frame now waits
+  for that frame's last write, where the barrier used to carry the earlier read's access without its stages, which the
+  validation layer rejects).
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
   `tests/engine/run_scene_mirror.sh` checks that view against Godot's unshaded one, before and after the scene
   changes and after the mirror releases and starts again. It also holds the lights that light GI (directional, omni
   and spot) and each material's emission and cull mode, and Lumina's world cache traces it (above). MultiMesh
-  instances are in it too, each a TLAS instance of its own with its instance colour. Not mirrored yet: skinned and
-  blend-shape meshes, CSG, particles, ImmediateMesh and other Mesh types that are neither ArrayMesh nor PrimitiveMesh,
-  MultiMeshes with 2D transforms, AreaLight3D, and lights in physical units. The BLASes aren't indexed, because stock
-  4.7.2's `blas_create` checks an index buffer's largest index, which it records only in debug builds and only for a
-  buffer created with its data, so every indexed BLAS fails in a release export.
+  instances are in it too, each a TLAS instance of its own with its instance colour, and skinned and blend-shape
+  meshes in the pose Godot last drew them in (0010; the 2026-11-28 entry above). Not mirrored yet: CSG, particles,
+  ImmediateMesh and other Mesh types that are neither ArrayMesh nor PrimitiveMesh, MultiMeshes with 2D transforms,
+  AreaLight3D, and lights in physical units. The BLASes aren't indexed, because stock 4.7.2's `blas_create` checks an
+  index buffer's largest index, which it records only in debug builds and only for a buffer created with its data, so
+  every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
   meshoptimizer 1.1.1, and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
   `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface

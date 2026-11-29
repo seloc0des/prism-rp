@@ -5,6 +5,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <godot_cpp/classes/object.hpp>
@@ -12,6 +13,7 @@
 #include <godot_cpp/classes/rd_uniform.hpp>
 #include <godot_cpp/classes/rendering_device.hpp>
 #include <godot_cpp/variant/rid.hpp>
+#include <godot_cpp/variant/string_name.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
@@ -37,14 +39,26 @@ namespace prism {
 // (one geometry per surface), rebuilds the TLAS and rewrites the instance, material and light tables. Lumina's
 // passes bind the result as one uniform set, laid out as lumina_scene_common.glsl declares it.
 //
+// Skinned and blend-shape meshes (an ArrayMesh with bones or blend shapes) are read once like any other, in their rest
+// pose. Each MeshInstance3D drawing one also gets a copy of its own in the pools. The first time a pass asks for the
+// scene in a frame, after Godot's skinning pass has run for that frame's draw, the mirror asks Godot (patch 0010's
+// RenderingServer.instance_get_deformed_surface_*) for the vertices it wrote, copies the instances whose pose changed
+// into their copies (lumina_scene_deform.comp.glsl), rebuilds their BLASes (built for speed of building) and then the
+// TLAS. An instance stays on the shared rest-pose BLAS until Godot first deforms it.
+//
 // The mirror idles until a pass asks for the scene (scene_uniform_set()) and releases everything once nothing has
 // asked for kIdleFramesBeforeRelease frames, so stock Godot and scenes without ray-query passes pay nothing.
 //
-// Not mirrored yet: skinned and blend-shape meshes, CSG, particles, ImmediateMesh and other Mesh types that are
-// neither ArrayMesh nor PrimitiveMesh, and surfaces with alpha-blended materials (in the TLAS, but never hit);
-// MultiMeshes with 2D transforms, and MultiMesh custom data; AreaLight3D, and lights past kMaxLights. Only the main
-// viewport's World3D (the edited scene's in the editor). Under the Separate rendering thread model, reading each
-// MultiMesh waits for the render thread once a frame.
+// Not mirrored yet: CSG, particles, ImmediateMesh and other Mesh types that are neither ArrayMesh nor PrimitiveMesh,
+// and surfaces with alpha-blended materials (in the TLAS, but never hit); MultiMeshes with 2D transforms, and
+// MultiMesh custom data; AreaLight3D, and lights past kMaxLights. Only the main viewport's World3D (the edited
+// scene's in the editor). Under the Separate rendering thread model, reading each MultiMesh waits for the render
+// thread once a frame.
+// Godot skins only what it draws, in a camera or a shadow, so a deformed instance off screen keeps the last pose
+// Godot drew it in, and one Godot has never drawn stays in its rest pose. Only the first viewport to ask in a frame
+// brings poses up to date: an instance seen only in a later viewport gets its new pose a frame late. A deforming
+// mesh with compressed vertex attributes stays in its rest pose (Godot's importers never compress one). Without
+// patch 0010, skinned and blend-shape meshes are left out.
 // Lights and emission are read as Godot's non-physical light units define them, without a light's distance fade,
 // its cull mask, or the camera's exposure normalization. A mesh's first surface decides which side of every surface
 // faces the front, so a later surface with another cull mode is seen from the wrong side (and Lumina's world cache
@@ -87,6 +101,7 @@ private:
     static constexpr uint32_t kUnusedFramesBeforeDrop = 120;
     static constexpr uint32_t kAttributeWords = 4;   // uv.x, uv.y, rgba8 colour, octahedral snorm16x2 normal
     static constexpr uint32_t kHalfWhite = 0x3C003C00u;   // packHalf2x16(1.0, 1.0)
+    static constexpr uint32_t kCopyIdBase = 0x80000000u;  // render-thread ids of deformed copies; mesh ids stay below
 
     // Matches LuminaMaterial in lumina_scene_common.glsl.
     struct MaterialRecord {
@@ -128,9 +143,33 @@ private:
     };
     static_assert(sizeof(InstanceRecord) == 16);
 
+    // Where a surface's normal sits in Godot's deformed vertex buffer, after the positions (three floats per vertex).
+    struct DeformLayout {
+        uint32_t normal_stride = 0;   // words of normal and tangent per vertex
+        bool has_normal = false;      // the first of those words is the normal
+    };
+
+    // Matches lumina_scene_deform.comp.glsl's push constants: one surface of a deformed instance.
+    struct DeformPushConstants {
+        uint32_t src_corner_base = 0;
+        uint32_t dst_corner_base = 0;
+        uint32_t corner_count = 0;
+        uint32_t src_vertex_base = 0;
+        uint32_t dst_vertex_base = 0;
+        uint32_t vertex_count = 0;
+        uint32_t normal_offset = 0;   // in words of Godot's deformed buffer
+        uint32_t normal_stride = 0;   // words per vertex
+        uint32_t flags = 0;           // kDeform*
+        uint32_t pad[3] = { 0, 0, 0 };
+    };
+    static_assert(sizeof(DeformPushConstants) == 48);
+    static constexpr uint32_t kDeformFromGodot = 1u;   // DEFORM_FROM_GODOT
+    static constexpr uint32_t kDeformHasNormal = 2u;   // DEFORM_HAS_NORMAL
+
     // One triangle surface of a mesh, read on the main thread.
     struct SurfaceGeometry {
         uint32_t material_slot = 0;
+        DeformLayout deform;
         std::vector<float> corners;        // xyz per triangle corner, model space (Godot winding)
         std::vector<uint32_t> indices;     // per corner, into this surface's vertices
         std::vector<uint32_t> attributes;  // kAttributeWords per vertex
@@ -149,6 +188,7 @@ private:
 
     struct FrameInstance {
         uint32_t mesh_id = 0;
+        godot::RID deformed;         // a deforming mesh's RenderingServer instance, which Godot skins; else invalid
         godot::Transform3D transform;
         uint32_t material_base = 0;
         uint32_t mask = 0;
@@ -181,7 +221,8 @@ private:
         uint32_t mesh_id = 0;          // 0: not on the GPU
         uint32_t last_used_frame = 0;
         uint32_t surface_count = 0;
-        bool mirrorable = true;        // false: no triangles, or skinned / blend shapes (re-checked when it changes)
+        bool mirrorable = true;        // false: no triangles (re-checked when it changes)
+        bool deforms = false;          // skinned or blend shapes, in a layout the deform pass reads
         bool dirty = false;            // its "changed" signal fired: read it again
     };
 
@@ -190,7 +231,9 @@ private:
         uint32_t corner_offset = 0;   // within the mesh's corner range
         uint32_t vertex_offset = 0;   // within the mesh's vertex range
         uint32_t triangle_count = 0;
-        uint32_t material_slot = 0;
+        uint32_t vertex_count = 0;
+        uint32_t material_slot = 0;   // the Godot surface it came from
+        DeformLayout deform;
     };
 
     struct TextureSlot {
@@ -200,13 +243,31 @@ private:
     };
 
     struct RenderMesh {
-        godot::RID blas;
+        godot::RID blas;               // a deformed instance's copy has none until its first pose
+        bool deformed_copy = false;    // rebuilt on every pose change, so built for speed of building
+        bool posed = false;            // a deformed copy holds a pose Godot wrote (its pool ranges are garbage before)
         uint32_t corner_base = 0;
         uint32_t corner_count = 0;
         uint32_t vertex_base = 0;
         uint32_t vertex_count = 0;
         uint32_t surface_base = 0;
         std::vector<GeometryRange> geometries;
+    };
+
+    // A MeshInstance3D drawing a deforming mesh, keyed by its RenderingServer instance.
+    struct DeformedInstance {
+        godot::RID instance;
+        uint32_t source_mesh_id = 0;     // the shared mesh its copy was made from
+        uint32_t copy_id = 0;            // its RenderMesh, in the pools from the frame it was first seen
+        uint32_t last_used_frame = 0;
+        std::vector<uint64_t> versions;  // per geometry, Godot's deform version last copied; 0: none yet
+    };
+
+    // One surface's copy in the frame's deform list.
+    struct DeformDispatch {
+        godot::RID set;
+        DeformPushConstants push;
+        uint32_t groups = 0;
     };
 
     // A growable GPU buffer that meshes are appended to. Removed meshes leave holes until the next repack.
@@ -236,7 +297,7 @@ private:
     void _drop_unused_meshes();
     static uint32_t _material_index(const godot::Ref<godot::Material> &p_material, FrameState &r_frame,
             std::unordered_map<uint64_t, uint32_t> &r_seen);
-    [[nodiscard]] static bool _read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUpload &r_upload);
+    [[nodiscard]] bool _read_mesh(const godot::Ref<godot::Mesh> &p_mesh, MeshUpload &r_upload, bool &r_deforms) const;
 
     void _apply_on_render_thread();
     void _release_on_render_thread();
@@ -247,12 +308,19 @@ private:
     bool _repack(uint32_t p_corner_capacity, uint32_t p_vertex_capacity, uint32_t p_surface_capacity);
     bool _build_blas(RenderMesh &r_mesh);
     void _write_surface_records(const RenderMesh &p_mesh);
+    bool _ensure_deformed_copies(const FrameState &p_frame);
+    void _drop_deformed_copies();
+    void _update_deformed();
+    bool _ensure_deform_pipeline();
+    godot::RID _deform_set(const godot::RID &p_deformed_buffer);
+    bool _queue_deform(DeformedInstance &r_entry, RenderMesh &r_copy);
+    [[nodiscard]] const RenderMesh *_traced_mesh(const FrameInstance &p_instance) const;
     bool _write_frame(const FrameState &p_frame);
     bool _write_lights(const FrameState &p_frame);
     uint32_t _texture_slot(const godot::RID &p_texture);
     void _age_texture_slots();
     bool _ensure_buffer(godot::RID &r_buffer, uint32_t &r_capacity, uint32_t p_needed, uint32_t p_element_size);
-    bool _build_tlas(const FrameState &p_frame);
+    bool _build_tlas(const std::vector<FrameInstance> &p_instances);
     void _rebuild_uniforms();
     void _free_uniform_sets();
 
@@ -278,6 +346,9 @@ private:
     Pending pending;
 
     std::atomic<uint32_t> request_serial{ 0 };   // bumped by scene_uniform_set() on the render thread
+    bool deform_api = false;   // the RenderingServer has patch 0010's instance_get_deformed_surface_* (set once)
+    godot::StringName deform_buffer_method;    // their names, made once while the engine runs
+    godot::StringName deform_version_method;
 
     // Render thread.
     godot::RenderingDevice *rd = nullptr;
@@ -287,7 +358,18 @@ private:
     Pool indices;        // storage buffer, uint per corner
     Pool attributes;     // storage buffer, kAttributeWords per vertex
     Pool surfaces;       // storage buffer, SurfaceRecord
-    std::unordered_map<uint32_t, RenderMesh> render_meshes;
+    std::unordered_map<uint32_t, RenderMesh> render_meshes;       // shared meshes, and deformed copies from kCopyIdBase
+    std::unordered_map<int64_t, DeformedInstance> deformed;       // by RenderingServer instance id
+    uint32_t next_copy_id = kCopyIdBase;
+    uint32_t deformed_frame = 0;     // the render_frame whose poses _update_deformed last brought in
+    godot::RID deform_shader;
+    godot::RID deform_pipeline;
+    godot::RID deform_none;          // bound in place of Godot's buffer for a surface it doesn't deform
+    bool deform_failed = false;      // kept across releases: a pass that failed to build once stays off until restart
+    std::unordered_map<int64_t, godot::RID> deform_sets;        // by Godot's buffer id (0: deform_none)
+    std::vector<uint64_t> deform_versions;                      // one instance's, per geometry; scratch
+    std::vector<DeformDispatch> deform_dispatches;              // the frame's; scratch
+    std::vector<std::pair<DeformedInstance *, RenderMesh *>> deform_builds;   // the copies whose BLAS to build; scratch
     godot::RID tlas;
     uint32_t tlas_capacity = 0;
     godot::RID instance_buffer;
