@@ -449,3 +449,66 @@ jobs:
 
       - name: Run the test
         run: tests/engine/run_track_b.sh ./custom-editor/godot.linuxbsd.editor.x86_64.prism
+
+  meshlet-import:
+    name: Track B meshlet import (lavapipe)
+    needs: [linux-editor, templates]
+    runs-on: ubuntu-24.04
+    env:
+      GODOT_VERSION: "4.7.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch the submodules the GDExtension builds against
+        run: git submodule update --init --depth 1 thirdparty/godot-cpp thirdparty/meshoptimizer
+
+      - name: Download the custom editor
+        uses: actions/download-artifact@v4
+        with:
+          name: prism-godot-linux-editor
+          path: custom-editor
+
+      - name: Download the custom release template
+        uses: actions/download-artifact@v4
+        with:
+          name: prism-godot-linux-release
+          path: custom-template
+
+      - name: Install Mesa Lavapipe, Khronos Validation Layers, Xvfb and SCons
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers xvfb build-essential python3-venv wget unzip
+          python3 -m venv .venv
+          .venv/bin/pip install scons
+          chmod +x custom-editor/godot.linuxbsd.editor.x86_64.prism custom-template/godot.linuxbsd.template_release.x86_64.prism
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n1)" >> "$GITHUB_ENV"
+
+      # The test checks that a project with baked meshlets still runs and opens in stock Godot.
+      - name: Download stock Godot ${{ env.GODOT_VERSION }}
+        run: |
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O godot.zip
+          unzip -q godot.zip
+          chmod +x "Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+
+      - name: Resolve godot-cpp submodule commit
+        id: godot_cpp
+        run: echo "sha=$(git rev-parse HEAD:thirdparty/godot-cpp)" >> "$GITHUB_OUTPUT"
+
+      # Same key as the GDExtension builds in vulkan-qa and ci.yml, so all of them share one godot-cpp cache.
+      - name: Cache godot-cpp build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/godot-cpp/bin
+            thirdparty/godot-cpp/gen
+          key: godot-cpp-linux-x86_64-template_debug-${{ steps.godot_cpp.outputs.sha }}
+
+      # PrismMeshletBuilder is the reference the baked meshlets are checked against.
+      - name: Build the GDExtension
+        run: .venv/bin/scons platform=linux arch=x86_64 target=template_debug -j4
+
+      - name: Run the test
+        run: |
+          tests/engine/run_meshlet_import.sh ./custom-editor/godot.linuxbsd.editor.x86_64.prism \
+            ./custom-template/godot.linuxbsd.template_release.x86_64.prism "./Godot_v${GODOT_VERSION}-stable_linux.x86_64"

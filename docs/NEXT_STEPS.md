@@ -855,7 +855,9 @@ State on 2026-11-20:
   draws through (a subclass claims main-view surfaces out of the colour pass and draws them in two calls, one after
   the depth pre-pass and one after the opaque pass), 0008 a faster TLAS build on Vulkan (each instance written
   whole instead of field by field into mapped memory, and each BLAS's address looked up once, so 10,000 instances
-  take 0.15 ms instead of 3.5).
+  take 0.15 ms instead of 3.5), 0009 Track B meshlets in the mesh (an optional block of baked meshlet data in each
+  saved surface, which stock Godot ignores, checked on load and, while Track B is active, uploaded by mesh storage
+  into scene-wide buffers on the render thread; a game with Track B off drops it on load).
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
@@ -869,7 +871,12 @@ State on 2026-11-20:
   buffer created with its data, so every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
   meshoptimizer 1.1.1, and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
-  `embed_shaders.py`). Nothing reads either yet. On a GPU with the mesh path and nonuniform indexing, the
+  `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface
+  that isn't skinned or blend-shaped, behind the import option `track_b/meshlets` (on by default). A file of several
+  meshes imported as one ArrayMesh loses them, because Godot merges the meshes afterwards.
+  `tests/engine/run_meshlet_import.sh` checks the data against PrismMeshletBuilder's in the editor and in a release
+  export, checks the upload buffers through frees and reuse, and checks that stock 4.7.2 runs and opens the project.
+  Nothing reads the data or the shaders yet. On a GPU with the mesh path and nonuniform indexing, the
   scene-renderer factory returns `PrismSceneRenderer`, the Forward+ subclass behind 0007's hooks: dormant on Auto,
   active with the command-line switch `--prism-trackb=force` for single-view renders without MSAA. It claims no
   surface yet, so both render like stock, which `tests/engine/run_track_b.sh` checks against a frame with Track B

@@ -36,3 +36,5 @@ shaders_header = env_prism.CommandNoCache(
 )
 env_prism.Depends(Glob("register_types.cpp"), shaders_header)
 env_prism.add_source_files(env.modules_sources, "*.cpp")
+if env.editor_build:
+    env_prism.add_source_files(env.modules_sources, "editor/*.cpp")

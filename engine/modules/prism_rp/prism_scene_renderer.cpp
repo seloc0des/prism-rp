@@ -1,9 +1,14 @@
 #include "prism_scene_renderer.h"
 
 #include "core/string/print_string.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
+// The compositor creates mesh storage before the scene renderer, so this runs before any mesh loads.
 PrismSceneRenderer::PrismSceneRenderer(bool p_track_b_enabled) :
 		track_b_enabled(p_track_b_enabled) {
+	if (track_b_enabled) {
+		RendererRD::MeshStorage::get_singleton()->track_b_enable_uploads();
+	}
 }
 
 // Forward+ calls this only for a view with its own render buffers, never for a reflection probe, and forces its

@@ -117,6 +117,14 @@ hardware offers (`mesh`, `vertex-pulling` or `unavailable`) and which renderer r
 Track B gets Prism's Forward+ renderer with Track B dormant, and any other GPU gets the stock renderer. Track B draws
 nothing yet, so the picture is the same either way.
 
+The custom editor also bakes Track B's meshlets into the meshes of the 3D scenes it imports, and a game loads them
+with the mesh. Skinned and blend-shape meshes are left out, and so is a file of several meshes imported as one
+ArrayMesh, because Godot merges those after the meshlets are built. Files imported before you switched to the custom
+editor get meshlets when they're next reimported. The data adds about 80 bytes per vertex to the imported files; a
+game drops it on load unless Track B is drawing, which for now takes the `--prism-trackb=force` switch. To leave a
+file out, untick **Track B > Meshlets** in its import settings and reimport. Stock Godot ignores the data: the project
+still opens and runs there, but a mesh it saves loses the data until the custom editor imports it again.
+
 Lumina's **Ray-Traced Albedo** debug view (`debug_view_mode` 8) also needs this build, on a GPU with ray queries, and
 a perspective camera. It sends one camera ray per pixel through Lumina's copy of the scene, the one its ray-query GI
 will trace, and shows the albedo each ray hits, so it should look like Godot's unshaded view, with these
