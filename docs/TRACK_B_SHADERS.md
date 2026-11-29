@@ -3,7 +3,9 @@
 These shaders implement the Phase 3 and 4 GPU passes. They compile to Vulkan 1.3 SPIR-V in CI, the compute passes
 are tested numerically on lavapipe with validation layers on (`tests/shader_harness/test_track_b_visibility.py`,
 `test_track_b_vsp.py`), and the raster pipelines' stage interfaces are checked in `tests/unit/test_raster_interfaces.py`.
-**No C++ dispatches them yet**: that needs the Track B decision below.
+The engine module's `PrismTrackBRaster` (`engine/modules/prism_rp`) runs the culling, Hi-Z and mesh-shader raster
+passes, and `tests/engine/run_track_b_raster.sh` checks them against Forward+. Nothing dispatches the shading, tile
+classification, vertex-pulling raster or virtual shadow pages yet.
 
 ## Files
 
@@ -28,6 +30,7 @@ Visibility buffer (`addons/prism_rp/shaders/visibility/`):
 | `vis_raster.vert.glsl` + `vis_raster.frag.glsl` | Vertex-pulling raster, opaque list. |
 | `vis_raster_masked.vert.glsl` + `vis_raster_masked.frag.glsl` | Vertex-pulling raster, masked list. |
 | `vis_tile_classify.comp.glsl` | Per 8x8 tile, the material bins present; emits work items and sizes the shade dispatch. |
+| `vis_debug_view.comp.glsl` | Debug: paints each pixel the visibility buffer covers a colour per instance or per meshlet. |
 | `vis_shade_materials.comp.glsl` | One workgroup per (tile, material): PBR sun + emissive, G-buffer, motion vectors. |
 
 Virtual shadow pages (`addons/prism_rp/shaders/shadows/`), in frame order:
@@ -141,7 +144,8 @@ Virtual shadow pages:
 ## Still open
 
 - The platform items above (mesh stage, indirect count, descriptor indexing).
-- The graphics raster stages are compile- and interface-checked only; the harness runs compute shaders.
+- The vertex-pulling raster stages are compile- and interface-checked only; the harness runs compute shaders, and
+  only the mesh-shader raster runs in an engine test.
 - `vis_shade_materials` lighting is a single sun plus a flat ambient term, a placeholder for the real G-buffer design;
   albedo goes to a linear `RGBA8` target, which bands in dark tones (an sRGB format would fix it).
 - One directional light. Pages that can't be allocated (1024-page pool) or rendered (queues full) fall back to coarser
@@ -150,10 +154,14 @@ Virtual shadow pages:
   triangles is a later optimization.
 - lavapipe returns wrong sizes from `textureSize()` with a lod that differs between invocations; `is_hiz_occluded`
   computes mip sizes instead (noted in the code).
+- lavapipe's LLVM 15 backend aborts on a computed `gl_CullPrimitiveEXT` ("Cannot emit physreg copy instruction"), so
+  the mesh shader collapses a culled triangle to one vertex instead.
+- On lavapipe, a pipeline fails to create from a shader that lists its mesh stage before its fragment stage;
+  `PrismTrackBRaster` sorts the stages.
 
 ## Bringing a shader online
 
 1. Write the host code (and, for push constants, a C++ struct with a `static_assert(sizeof)`).
-2. Move the shader from `UNHOSTED` to `SHADER_TO_STRUCT` in `tests/unit/test_push_constants.py` (the test fails until
-   you do).
+2. Move the shader from `UNHOSTED` to `SHADER_TO_STRUCT` (push constants) or `SHADER_TO_UBO` (a uniform block) in
+   `tests/unit/test_push_constants.py`; the test fails until you do.
 3. Keep its lavapipe tests passing; build the host-side packing on `tests/shader_harness/track_b.py`'s layouts.

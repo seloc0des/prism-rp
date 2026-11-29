@@ -908,7 +908,7 @@ State on 2026-11-20:
   for that frame's last write, where the barrier used to carry the earlier read's access without its stages, which the
   validation layer rejects), 0012 what Track B's renderer reads to pick its surfaces (each BaseMaterial3D publishes
   which of its shader's features Track B can draw as a material parameter, and mesh storage says where a surface's
-  meshlets sit in the scene-wide buffers).
+  meshlets sit in the scene-wide buffers and hands over the buffers).
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
@@ -923,26 +923,32 @@ State on 2026-11-20:
   every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
   meshoptimizer 1.1.1, and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
-  `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface
-  that isn't skinned or blend-shaped, behind the import option `track_b/meshlets` (on by default). A file of several
-  meshes imported as one ArrayMesh loses them, because Godot merges the meshes afterwards.
+  `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface that
+  isn't skinned or blend-shaped, behind the import option `track_b/meshlets` (on by default). A file of several meshes
+  imported as one ArrayMesh loses them, because Godot merges the meshes afterwards.
   `tests/engine/run_meshlet_import.sh` checks the data against PrismMeshletBuilder's in the editor and in a release
   export, checks the upload buffers through frees and reuse, and checks that stock 4.7.2 runs and opens the project.
   On a GPU with the mesh path and nonuniform indexing, the scene-renderer factory returns `PrismSceneRenderer`, the
   Forward+ subclass behind 0007's hooks: dormant on Auto, active with the command-line switch `--prism-trackb=force`
-  for single-view renders without MSAA. Dormant, it renders like stock, which `tests/engine/run_track_b.sh` checks
-  against a frame with Track B off. Active, it owns every surface of a plain MeshInstance3D that has baked meshlets
-  and its own opaque or alpha-scissor BaseMaterial3D within what `GpuPbrMaterial` holds: albedo, roughness and
-  metallic factors, an albedo, normal and emission texture, and occlusion, roughness and metallic in the R, G and B
-  of one texture (an ORMMaterial3D, or glTF's packing in a StandardMaterial3D). It packs a `GpuInstance` per owned
-  surface and a `GpuPbrMaterial` per material, with their textures in the 256 slots, rebuilt every render. Forward+
-  keeps everything else: MultiMesh, skinned, blend-shape and lightmapped instances, material overlays and next
-  passes, ShaderMaterials, a UV1 scale or offset, a specular other than 0.5, an emission texture added rather than
-  multiplied, a separate occlusion texture or occlusion on direct light, and any material whose textures don't fit
-  in the slots left. Nothing draws the owned surfaces yet, so with force they are missing from the picture.
-  `tests/engine/run_track_b_scene.sh` checks the ownership against Forward+'s object count and the packed bytes
-  against `tests/shader_harness/track_b.py`, through the `--prism-trackb-dump=<file>` debug mode. The shaders and the
-  GPU copies of these buffers come with the culling and raster step.
+  for single-view renders without MSAA whose camera isn't mirrored. Dormant, it renders like stock, which
+  `tests/engine/run_track_b.sh` checks against a frame with Track B off. Active, it owns every surface of a plain
+  MeshInstance3D that has baked meshlets and its own opaque or alpha-scissor BaseMaterial3D within what
+  `GpuPbrMaterial` holds: albedo, roughness and metallic factors, an albedo, normal and emission texture, and
+  occlusion, roughness and metallic in the R, G and B of one texture (an ORMMaterial3D, or glTF's packing in a
+  StandardMaterial3D). It packs a `GpuInstance` per owned surface and a `GpuPbrMaterial` per material, with their
+  textures in the 256 slots, rebuilt every render. Forward+ keeps everything else: MultiMesh, skinned, blend-shape and
+  lightmapped instances, material overlays and next passes, ShaderMaterials, a UV1 scale or offset, a specular other
+  than 0.5, an emission texture added rather than multiplied, a separate occlusion texture or occlusion on direct
+  light, and any material whose textures don't fit in the slots left. `tests/engine/run_track_b_scene.sh` checks the
+  ownership against Forward+'s object count and the packed bytes against `tests/shader_harness/track_b.py`, through
+  the `--prism-trackb-dump=<dir>` debug mode. After Forward+'s depth pre-pass, `PrismTrackBRaster` culls every owned
+  meshlet against last frame's Hi-Z pyramid, draws the survivors with mesh shaders into a visibility buffer and
+  Forward+'s own depth, rebuilds the pyramid, culls what it held back against this frame's, draws those, and rebuilds
+  it again for the next frame. Nothing shades the result yet, so with force the owned surfaces are holes in the
+  picture; `--prism-trackb-view=instances` or `meshlets` paints them by instance or meshlet.
+  `tests/engine/run_track_b_raster.sh` checks the visibility buffer pixel by pixel against Forward+ drawing the same
+  scene, the depth against Forward+'s for the same surfaces, that a sphere behind a wall gets no meshlet drawn, and
+  both debug views.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes.
 - Releases: pushing a tag `engine-v...` runs `.github/workflows/engine-release.yml`, which builds the editor and the

@@ -68,10 +68,19 @@ RendererSceneRenderRD *scene_renderer_factory() {
 	// The setting can't select force: any value but Auto means off.
 	TrackBMode mode = int(GLOBAL_GET(TRACK_B_SETTING)) == TRACK_B_AUTO ? TRACK_B_AUTO : TRACK_B_OFF;
 	String source = "setting";
-	String dump_path; // A debug mode for tests: see PrismSceneRenderer.
+	// Debug modes, mostly for tests: see PrismSceneRenderer::Options.
+	PrismSceneRenderer::Options options;
 	for (const String &argument : OS::get_singleton()->get_cmdline_user_args()) {
 		if (argument.begins_with("--prism-trackb-dump=")) {
-			dump_path = argument.trim_prefix("--prism-trackb-dump=");
+			options.dump_dir = argument.trim_prefix("--prism-trackb-dump=");
+		} else if (argument == "--prism-trackb-own=none") {
+			options.own_nothing = true;
+		} else if (argument == "--prism-trackb-view=instances") {
+			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_INSTANCES;
+		} else if (argument == "--prism-trackb-view=meshlets") {
+			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_MESHLETS;
+		} else if (argument.begins_with("--prism-trackb-view=") || argument.begins_with("--prism-trackb-own=")) {
+			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb-view=instances or meshlets, or --prism-trackb-own=none.");
 		} else if (argument == "--prism-trackb=off") {
 			mode = TRACK_B_OFF;
 			source = "command line";
@@ -96,7 +105,8 @@ RendererSceneRenderRD *scene_renderer_factory() {
 	}
 	print_line(vformat("[Prism RP] Track B: %s (%s) | GPU path: %s | renderer: %s", TRACK_B_MODE_NAMES[mode], source, capabilities.gpu_path(), renderer));
 
-	return install ? memnew(PrismSceneRenderer(mode == TRACK_B_FORCE, dump_path)) : nullptr;
+	options.track_b_enabled = mode == TRACK_B_FORCE;
+	return install ? memnew(PrismSceneRenderer(options)) : nullptr;
 }
 
 #ifdef TOOLS_ENABLED
