@@ -106,7 +106,7 @@ void PrismTrackBRasterBuffers::configure(RenderSceneBuffersRD *p_render_buffers)
 	}
 	format.format = RD::DATA_FORMAT_R32_SFLOAT;
 	format.mipmaps = mips;
-	format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+	format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 	hi_z = rd->texture_create(format, RD::TextureView());
 	rd->set_resource_name(hi_z, "Prism Track B Hi-Z");
 	for (uint32_t level = 0; level < mips; level++) {
@@ -120,6 +120,10 @@ void PrismTrackBRasterBuffers::free_data() {
 		rd->free_rid(mip);
 	}
 	hi_z_mips.clear();
+	if (depth_copy.is_valid()) {
+		rd->free_rid(depth_copy);
+		depth_copy = RID();
+	}
 	if (hi_z.is_valid()) {
 		rd->free_rid(hi_z);
 		hi_z = RID();
@@ -372,9 +376,7 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 			_get_buffers(render_buffers)->hi_z_valid = false;
 		}
 		if (!p_dump_dir.is_empty()) {
-			const Ref<PrismTrackBRasterBuffers> buffers = _get_buffers(render_buffers);
-			_build_hi_z(depth, *buffers.ptr());
-			_dump(*buffers.ptr(), 0, p_dump_dir);
+			_dump(*_get_buffers(render_buffers).ptr(), depth, 0, p_dump_dir);
 		}
 		return;
 	}
@@ -469,13 +471,31 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 
 	if (!p_dump_dir.is_empty()) {
 		rd->texture_get_data_async(buffers->vis_buffer, 0, callable_mp_static(&write_file).bind(p_dump_dir.path_join("vis.bin")));
-		_dump(*buffers.ptr(), candidate_count, p_dump_dir);
+		_dump(*buffers.ptr(), depth, candidate_count, p_dump_dir);
 	}
 }
 
-// Mip 0 of the pyramid is a copy of the depth, which Forward+ can't copy from.
-void PrismTrackBRaster::_dump(const PrismTrackBRasterBuffers &p_buffers, uint32_t p_candidates, const String &p_dump_dir) {
-	RD::get_singleton()->texture_get_data_async(p_buffers.hi_z, 0, callable_mp_static(&write_file).bind(p_dump_dir.path_join("depth.bin")));
+// Forward+'s depth can't be copied from, so the Hi-Z shader's first pass copies it into a texture that can.
+void PrismTrackBRaster::_dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const String &p_dump_dir) {
+	RD *rd = RD::get_singleton();
+	if (p_buffers.depth_copy.is_null()) {
+		RD::TextureFormat format;
+		format.format = RD::DATA_FORMAT_R32_SFLOAT;
+		format.width = p_buffers.size.x;
+		format.height = p_buffers.size.y;
+		format.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		p_buffers.depth_copy = rd->texture_create(format, RD::TextureView());
+	}
+	const RID set = UniformSetCacheRD::get_singleton()->get_cache(hi_z_shader, 0, sampled_uniform(0, p_depth),
+			RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p_buffers.depth_copy));
+	const HiZPushConstants push_constants = { { p_buffers.size.x, p_buffers.size.y }, { p_buffers.size.x, p_buffers.size.y }, 0, 0 };
+	const RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, hi_z_pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push_constants, sizeof(push_constants));
+	rd->compute_list_dispatch(list, (p_buffers.size.x + IMAGE_GROUP_SIZE - 1) / IMAGE_GROUP_SIZE, (p_buffers.size.y + IMAGE_GROUP_SIZE - 1) / IMAGE_GROUP_SIZE, 1);
+	rd->compute_list_end();
+	rd->texture_get_data_async(p_buffers.depth_copy, 0, callable_mp_static(&write_file).bind(p_dump_dir.path_join("depth.bin")));
 	Dictionary raster;
 	raster["width"] = p_buffers.size.x;
 	raster["height"] = p_buffers.size.y;

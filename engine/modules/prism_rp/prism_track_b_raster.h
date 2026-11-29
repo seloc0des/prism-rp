@@ -19,6 +19,9 @@ public:
 	RID hi_z; // R32_SFLOAT with every mip.
 	LocalVector<RID> hi_z_mips; // A one-mip view of each level.
 	bool hi_z_valid = false; // Holds a finished frame's depth.
+	// Tests only: a copy of the depth to read back. Reading the pyramid itself would leave it in a copy's state, which
+	// Godot's render graph carries wrongly into the next frame's per-mip writes.
+	RID depth_copy;
 
 	void configure(RenderSceneBuffersRD *p_render_buffers) override;
 	void free_data() override;
@@ -118,5 +121,5 @@ private:
 	void _draw(RID p_framebuffer, bool p_clear, RID p_opaque_set, RID p_masked_set);
 	void _build_hi_z(RID p_depth, const PrismTrackBRasterBuffers &p_buffers);
 	void _read_back(RID p_buffer, const String &p_path);
-	void _dump(const PrismTrackBRasterBuffers &p_buffers, uint32_t p_candidates, const String &p_dump_dir);
+	void _dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const String &p_dump_dir);
 };
