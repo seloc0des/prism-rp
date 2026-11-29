@@ -163,6 +163,25 @@ def test_rt_update_doesnt_take_the_screens_view_of_a_surfaces_other_side(gpu):
     assert np.all(behind[:3] == 0.0)
 
 
+def test_rt_update_reads_a_hit_on_screen_at_the_hit_alone(gpu):
+    # The probe's ray hits a dark card; on screen a bright wall shows round the card, farther from the camera, and
+    # from where the probe stands the card hides it. The ray's direction moves across its texel's cone from frame to
+    # frame, so a hit is read where it lands and the running average covers the cone. Reading the mip chain at the
+    # cone's width as well blurred the wall around the card into the hit: Sponza's sunlit end wall took its own
+    # light back through the floor in front of it.
+    cam = Camera(width=64, height=48)
+    card_color, wall_color = 0.1, 10.0
+    span = ((-0.6, 1.6), (-0.6, 1.6), (-4.0, -2.0))          # every direction in the probe's cone hits the card
+    g = render(cam, [Plane((0.0, 0.0, -3.0), (0.0, 0.0, 1.0), (card_color,) * 3, span),
+                     Plane((0.0, 0.0, -6.0), (0.0, 0.0, 1.0), (wall_color,) * 3)])
+    card = Mesh(quad((0.5, 0.5, -3.0), (0.0, 0.0, 1.0), 2.2), GREY)
+    wall = Mesh(quad((0.0, 0.0, -6.0), (0.0, 0.0, 1.0), 40.0), GREY)
+    probes = update_rt(gpu, cam, g, Scene([card, wall]))
+    got = at(probes, (0, 0, -2), (0, 0, -1))                 # probe at (0.5, 0.5, -1.5), looking at the card
+    assert got[3] == 1.0
+    assert got[:3] == pytest.approx((card_color,) * 3, abs=0.02)
+
+
 def test_rt_update_adds_emission_out_of_view(gpu):
     cam = Camera(width=32, height=24)
     panel = wall_behind_camera(Material(albedo=(0.2, 0.2, 0.2), emission=(1.5, 0.5, 0.0), emission_energy=2.0))
