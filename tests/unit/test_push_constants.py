@@ -64,7 +64,9 @@ UNHOSTED = {
 
 ALL_SHADERS = sorted(p for p in SHADER_ROOT.rglob("*.comp.glsl"))
 SHADERS = [p for p in ALL_SHADERS if p.name.removesuffix(".comp.glsl") not in UNHOSTED]
-CPP_SOURCES = sorted(p for d in ("src", "include") for p in (REPO / "addons/prism_rp" / d).rglob("*") if p.suffix in (".cpp", ".h"))
+# The GDExtension's sources and the engine module's, where Track B's host code goes.
+CPP_SOURCES = sorted(p for d in ("addons/prism_rp/src", "addons/prism_rp/include", "engine/modules/prism_rp")
+                     for p in (REPO / d).rglob("*") if p.suffix in (".cpp", ".h"))
 
 
 def cpp_struct_sizes(header: Path) -> dict[str, int]:

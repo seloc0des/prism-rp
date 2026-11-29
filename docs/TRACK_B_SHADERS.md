@@ -80,7 +80,9 @@ Geometry:
 - `GpuMeshlet` is byte-identical to `PrismMeshletData`'s records, but its `vertex_offset` / `triangle_offset` index the
   scene-wide buffers: rebase them when packing several surfaces. `GpuInstance.vertex_base` is added to the surface vertex
   indices. Set `prev_world_from_local = world_from_local` on an instance's first frame. For meshlets baked at import,
-  engine patch 0009's mesh storage already keeps scene-wide buffers in this layout and rebases the offsets itself.
+  engine patch 0009's mesh storage already keeps scene-wide buffers in this layout and rebases the offsets itself, and
+  the engine module's `PrismTrackBScene` packs `GpuInstance`s from Forward+'s own transforms, so its motion vectors
+  match Forward+'s.
 - Set `PRISM_INSTANCE_FLAG_ALPHA_TEST` exactly on instances whose material has `PRISM_MAT_FLAG_ALPHA_TEST`: it routes
   them to the masked list and makes them alpha-tested shadow casters.
 
