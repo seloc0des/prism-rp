@@ -4,8 +4,10 @@ These shaders implement the Phase 3 and 4 GPU passes. They compile to Vulkan 1.3
 are tested numerically on lavapipe with validation layers on (`tests/shader_harness/test_track_b_visibility.py`,
 `test_track_b_vsp.py`), and the raster pipelines' stage interfaces are checked in `tests/unit/test_raster_interfaces.py`.
 The engine module's `PrismTrackBRaster` (`engine/modules/prism_rp`) runs the culling, Hi-Z and mesh-shader raster
-passes, and `tests/engine/run_track_b_raster.sh` checks them against Forward+. Nothing dispatches the shading, tile
-classification, vertex-pulling raster or virtual shadow pages yet.
+passes, and `tests/engine/run_track_b_raster.sh` checks them against Forward+. `PrismTrackBShade` runs the tile
+classification, the normal_roughness resolve and the shading, and `tests/engine/run_track_b_shade.sh` checks the
+normal_roughness and velocity they write against Forward+'s. Nothing dispatches the vertex-pulling raster or the
+virtual shadow pages yet.
 
 ## Files
 
@@ -15,7 +17,10 @@ Shared headers (`addons/prism_rp/shaders/include/`):
   `VisibilityCullUBO`, indirect commands), the 64-bit payload, transform helpers (`prism_normal_matrix`), triangle facing
   (`vis_triangle_culled`), frustum / cone culling, sphere projection and the conservative Hi-Z test.
 - `vis_shading_common.glsl`: `GpuVertexAttributes`, `GpuPbrMaterial`, tile work items, `ShadeDispatch`,
-  `VisibilityShadeUBO`, homogeneous barycentrics with screen-space derivatives, octahedral normal encoding.
+  `VisibilityShadeUBO` and its flags, the debug pixel counters, homogeneous barycentrics with screen-space derivatives.
+- `vis_surface.glsl`: the bindings and surface reconstruction the resolve and shade passes share: a work item's pixel,
+  and the surface under it as Godot's scene shader sees it (normal through Godot's tangent frame and normal-map
+  decode, textures sampled with analytic gradients).
 - `vis_raster_{mesh,vert,frag}_body.glsl`: the raster stages' code, shared by the entry points below.
 - `vsp_common.glsl`: clipmap and atlas layout, page-table bits, `VspFrameState`, `VspUniformUBO`, coordinate helpers.
 
@@ -29,9 +34,11 @@ Visibility buffer (`addons/prism_rp/shaders/visibility/`):
 | `vis_raster_masked.mesh.glsl` + `vis_raster_ms_masked.frag.glsl` | Mesh-shader raster, masked list (alpha test, no early depth test). |
 | `vis_raster.vert.glsl` + `vis_raster.frag.glsl` | Vertex-pulling raster, opaque list. |
 | `vis_raster_masked.vert.glsl` + `vis_raster_masked.frag.glsl` | Vertex-pulling raster, masked list. |
-| `vis_tile_classify.comp.glsl` | Per 8x8 tile, the material bins present; emits work items and sizes the shade dispatch. |
+| `vis_tile_classify.comp.glsl` | Per 8x8 tile, the material bins present; emits work items and sizes the resolve and shade dispatches. |
+| `vis_resolve_normal_roughness.comp.glsl` | One workgroup per (tile, material): Forward+'s normal_roughness in Godot's encoding (best-fit view-space normal, roughness mirrored for a moving instance). |
+| `vis_shade_materials.comp.glsl` | One workgroup per (tile, material): placeholder lighting and Forward+'s fog into Forward+'s colour; Godot's motion vectors. |
 | `vis_debug_view.comp.glsl` | Debug: paints each pixel the visibility buffer covers a colour per instance or per meshlet. |
-| `vis_shade_materials.comp.glsl` | One workgroup per (tile, material): PBR sun + emissive, G-buffer, motion vectors. |
+| `vis_dump_copy.comp.glsl` | Tests: copies a texture Forward+ can't copy from into an RGBA32F one to read back. |
 
 Virtual shadow pages (`addons/prism_rp/shaders/shadows/`), in frame order:
 
@@ -67,7 +74,7 @@ uv = ndc * 0.5 + 0.5); front faces are clockwise on screen; colours are linear R
 textures through sRGB views), which is what Chronos expects.
 
 Struct sizes (std430 unless noted): `GpuMeshlet` 64, `GpuInstance` 160, `GpuVertexAttributes` 48, `GpuPbrMaterial` 80,
-`VisibilityCullUBO` 272 (std140), `VisibilityShadeUBO` 256 (std140), `VspClipmapLevel` 96 (std140), `VspUniformUBO` 992
+`VisibilityCullUBO` 272 (std140), `VisibilityShadeUBO` 352 (std140), `VspClipmapLevel` 96 (std140), `VspUniformUBO` 992
 (std140), `VspFrameState` 176. `tests/shader_harness/track_b.py` packs every one of them and is the reference.
 
 Material textures:
@@ -102,7 +109,10 @@ Visibility buffer:
 - Hi-Z: mip L is `max(1, size >> L)`, built from mip L-1 by `vis_hi_z_build`; bind every mip. It's read with
   `texelFetch`, so the sampler's filter doesn't matter. Pass the mip count in `hiz_mip_count`.
 - Shading: reset `ShadeDispatch` to `{256, 0, 1, 0}` each frame, run `vis_tile_classify`, then
-  `vkCmdDispatchIndirect` `vis_shade_materials` on it.
+  `vkCmdDispatchIndirect` `vis_resolve_normal_roughness` (after the raster) and `vis_shade_materials` (after
+  Forward+'s opaque pass) on it. Room for tiles * min(64, materials) work items never drops a pixel. `view_proj` and
+  `prev_view_proj` include each frame's TAA jitter, as Forward+'s do, and `taa_jitter` holds both so the velocity
+  leaves them out.
 
 Virtual shadow pages:
 
@@ -131,7 +141,9 @@ Virtual shadow pages:
 | ACEScg vs Rec.709 mix | Linear Rec.709 throughout | (contract) |
 | Cone culling unsafe under non-uniform scale; per-pixel `inverse()` | Cone test only for uniform scale; cofactor normal matrix | `test_cull_frustum_cone_and_lists`, `test_normal_matrix_matches_inverse_transpose` |
 | Phase 1 near-plane test mixed current view and previous transforms | Clip-space test with the matching matrix | `test_cull_*` |
-| Double-sided flip after normal mapping | Flip before, keep the tangent frame (Godot's behaviour) | `test_shade_materials_end_to_end` |
+| Double-sided flip after normal mapping | Flip before, keep the tangent frame (Godot's behaviour) | `test_resolve_writes_godots_normal_roughness` |
+| Normal map read Z from the texture and scaled XY by the normal scale | Godot's decode: Z rebuilt from XY, the result blended with the normal by the scale | `test_resolve_writes_godots_normal_roughness` |
+| Velocity kept the TAA jitter | Each frame's jitter subtracted, as Forward+ does | `test_shade_materials_end_to_end` |
 | VSP page clear raced `imageAtomicMin` | Separate clear pass | `test_clear_cull_raster_*` |
 | Coarser-level fallback sampled the wrong place | Taps are world positions, reprojected per level | `test_sampler_falls_back_to_the_right_place_in_a_coarser_level` |
 | Dirty-queue overflow left stale pages VALID | VALID only once queued | `test_full_render_queue_leaves_pages_invalid_until_queued` |
@@ -146,8 +158,12 @@ Virtual shadow pages:
 - The platform items above (mesh stage, indirect count, descriptor indexing).
 - The vertex-pulling raster stages are compile- and interface-checked only; the harness runs compute shaders, and
   only the mesh-shader raster runs in an engine test.
-- `vis_shade_materials` lighting is a single sun plus a flat ambient term, a placeholder for the real G-buffer design;
-  albedo goes to a linear `RGBA8` target, which bands in dark tones (an sRGB format would fix it).
+- `vis_shade_materials` lighting is a placeholder until Gate 4's: the first directional light without shadows, a flat
+  ambient (Forward+'s ambient colour, the share of it the sky leaves, or the clear colour without an environment),
+  emission, and Forward+'s fog without aerial perspective. Its lighting doesn't apply the screen-space roughness
+  limiter Forward+'s opaque pass uses (the normal_roughness pre-pass has none, and neither does the resolve).
+- On a mirrored two-sided mesh Forward+ flips the normal of the face that points out, since a mirrored instance only
+  swaps its cull mode and `gl_FrontFacing` stays plain screen winding. Track B does the same, to match.
 - One directional light. Pages that can't be allocated (1024-page pool) or rendered (queues full) fall back to coarser
   levels until a later frame; tune level extents and `evict_after_frames` against real scenes.
 - `vsp_raster_pages` rasterizes each triangle on one thread, so very large casters at fine levels are slow; binning big

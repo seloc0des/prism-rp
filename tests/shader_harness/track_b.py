@@ -14,7 +14,7 @@ import numpy as np
 HERE_SHADERS = __import__("pathlib").Path(__file__).resolve().parent / "shaders"
 
 EMPTY = 0xFFFFFFFF
-FLAG_VISIBLE, FLAG_TWO_SIDED, FLAG_ALPHA_TEST, FLAG_CAST_SHADOW = 1, 2, 4, 8
+FLAG_VISIBLE, FLAG_TWO_SIDED, FLAG_ALPHA_TEST, FLAG_CAST_SHADOW, FLAG_DYNAMIC = 1, 2, 4, 8, 16
 INVALID_TEX = 0xFFFFFFFF
 
 
@@ -116,12 +116,23 @@ def cull_ubo(view_proj, prev_view_proj, camera_pos, near, planes, hiz_mips, cand
     return data
 
 
-def shade_ubo(view_proj, prev_view_proj, camera_pos, sun_dir, sun_intensity, sun_color, ambient, width, height,
-              max_work_items) -> bytes:
-    data = mat(view_proj) + mat(prev_view_proj) + mat(np.linalg.inv(view_proj))
-    data += vec4(*camera_pos, 1.0) + vec4(*sun_dir, sun_intensity) + vec4(*sun_color, ambient)
-    data += u32s(width, height, (width + 7) // 8, max_work_items)
-    assert len(data) == 256
+# PRISM_SHADE_FLAG_* and PRISM_SHADE_COUNTER_* in vis_shading_common.glsl
+(SHADE_FOG, SHADE_DEPTH_FOG, SHADE_VOLUMETRIC_FOG, SHADE_FOG_LEGACY_BLENDING, SHADE_SUN, SHADE_MOTION_VECTORS,
+ SHADE_OPAQUE_ALPHA, SHADE_COUNT, SHADE_ORTHOGONAL) = (1 << i for i in range(9))
+COUNTER_COVERED, COUNTER_RESOLVED, COUNTER_SHADED = 0, 1, 2
+
+
+def shade_ubo(view_proj, view, width, height, max_work_items, *, prev_view_proj=None, camera_pos=(0, 0, 0),
+              jitter=(0, 0, 0, 0), sun_dir=(0, 0, 1), sun_energy=0.0, sun_color=(1, 1, 1), sun_specular=0.5,
+              ambient=(0, 0, 0), emission_scale=1.0, fog_color=(0, 0, 0), fog_density=0.0, fog_height=0.0, fog_height_density=0.0,
+              fog_depth=(0.0, 1.0), fog_depth_curve=1.0, fog_sun_scatter=0.0, volumetric=(1.0, 1.0), flags=0) -> bytes:
+    """VisibilityShadeUBO. volumetric = (inverse length, detail spread)."""
+    data = mat(view_proj) + mat(view_proj if prev_view_proj is None else prev_view_proj) + mat(view)
+    data += vec4(*camera_pos, 1.0) + vec4(*jitter) + vec4(*sun_dir, sun_energy) + vec4(*sun_color, sun_specular)
+    data += vec4(*ambient, emission_scale) + vec4(*fog_color, fog_density) + vec4(fog_height, fog_height_density, *fog_depth)
+    data += vec4(fog_depth_curve, fog_sun_scatter, *volumetric)
+    data += u32s(width, height, (width + 7) // 8, max_work_items) + u32s(flags, 0, 0, 0)
+    assert len(data) == 352
     return data
 
 

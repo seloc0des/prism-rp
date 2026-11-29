@@ -74,7 +74,11 @@ func _run() -> void:
 	var materials := _material(2) + _material(1)
 
 	var identity := _f32s([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1])
-	var ubo := identity + identity + identity + _f32s([0, 0, 3, 1,  0, 0, 1, 1,  1, 1, 1, 0]) + _u32s([SIZE, SIZE, SIZE / TILE, 64])
+	# VisibilityShadeUBO: view_proj, prev_view_proj and view, the camera, no jitter, no sun, no ambient, no fog, then
+	# the viewport and work-item limit, and no flags.
+	var unlit := PackedByteArray()
+	unlit.resize(7 * 16)
+	var ubo := identity + identity + identity + _f32s([0, 0, 3, 1]) + unlit + _u32s([SIZE, SIZE, SIZE / TILE, 64,  0, 0, 0, 0])
 
 	var vis := PackedByteArray()
 	for y in SIZE:
@@ -84,9 +88,8 @@ func _run() -> void:
 
 	var vis_texture := _own(_create_texture(RenderingDevice.DATA_FORMAT_R32G32_UINT, SIZE, SIZE, RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT, vis))
 	var hdr := _own(_create_texture(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, SIZE, SIZE, RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT))
-	var albedo := _own(_create_texture(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, SIZE, SIZE, RenderingDevice.TEXTURE_USAGE_STORAGE_BIT))
-	var normal := _own(_create_texture(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, SIZE, SIZE, RenderingDevice.TEXTURE_USAGE_STORAGE_BIT))
 	var motion := _own(_create_texture(RenderingDevice.DATA_FORMAT_R16G16_SFLOAT, SIZE, SIZE, RenderingDevice.TEXTURE_USAGE_STORAGE_BIT))
+	var fog := _own(_create_texture(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, 1, 1, RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT, PackedByteArray(), RenderingDevice.TEXTURE_TYPE_3D))
 	var colours := [Color.RED, Color.GREEN, Color.BLUE]
 	var textures: Array[RID] = []
 	for colour in colours:
@@ -112,6 +115,7 @@ func _run() -> void:
 	var material_buffer := _own(rd.storage_buffer_create(materials.size(), materials))
 	var work_buffer := _own(rd.storage_buffer_create(64 * 8))
 	var dispatch_buffer := _own(rd.storage_buffer_create(16, _u32s([256, 0, 1, 0]), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
+	var counter_buffer := _own(rd.storage_buffer_create(16))
 
 	var classify_set := _own(rd.uniform_set_create([
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER, 0, [ubo_buffer]),
@@ -119,6 +123,7 @@ func _run() -> void:
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 2, [instance_buffer]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 3, [work_buffer]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 4, [dispatch_buffer]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 5, [counter_buffer]),
 	], classify, 0))
 
 	var shade_set := _own(rd.uniform_set_create([
@@ -131,15 +136,15 @@ func _run() -> void:
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 6, [vertex_index_buffer]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 7, [triangle_buffer]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 8, [material_buffer]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 9, [work_buffer]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 10, texture_ids),
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 11, [hdr]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 12, [albedo]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 13, [normal]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 14, [motion]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 15, [dispatch_buffer]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 9, texture_ids),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 10, [work_buffer]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 11, [dispatch_buffer]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 12, [hdr]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE, 13, [motion]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, 14, [counter_buffer]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, [sampler, fog]),
 	], shade, 0))
-	_check(classify_set.is_valid() and shade_set.is_valid(), "the uniform sets, with the 256-slot texture array at binding 10, were created")
+	_check(classify_set.is_valid() and shade_set.is_valid(), "the uniform sets, with the 256-slot texture array at binding 9, were created")
 	if failures > 0:
 		return
 
@@ -166,7 +171,7 @@ func _run() -> void:
 			var offset := (y * SIZE + x) * 8
 			var got := Color(out.decode_half(offset), out.decode_half(offset + 2), out.decode_half(offset + 4), out.decode_half(offset + 6))
 			var want: Color = colours[2] if x < SIZE / 2 else colours[1]
-			if not got.is_equal_approx(Color(want.r, want.g, want.b, 1.0)):
+			if not got.is_equal_approx(Color(want.r, want.g, want.b, 0.0)):
 				wrong += 1
 				if wrong <= 3:
 					print("pixel ", x, ",", y, " is ", got, ", expected ", want)
@@ -193,9 +198,10 @@ func _uniform(type: int, binding: int, ids: Array) -> RDUniform:
 	return uniform
 
 
-func _create_texture(format: int, width: int, height: int, usage: int, data := PackedByteArray()) -> RID:
+func _create_texture(format: int, width: int, height: int, usage: int, data := PackedByteArray(), type := RenderingDevice.TEXTURE_TYPE_2D) -> RID:
 	var texture_format := RDTextureFormat.new()
 	texture_format.format = format
+	texture_format.texture_type = type
 	texture_format.width = width
 	texture_format.height = height
 	texture_format.usage_bits = usage

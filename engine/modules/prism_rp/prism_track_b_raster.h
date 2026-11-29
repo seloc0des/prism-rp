@@ -1,5 +1,6 @@
 #pragma once
 
+#include "prism_track_b_rd.h"
 #include "prism_track_b_scene.h"
 
 #include "core/templates/hash_map.h"
@@ -75,17 +76,20 @@ public:
 
 	// Compiles the shaders on first use. False if they don't compile, and Track B can't draw.
 	bool initialize();
-	// Culls and draws every instance in p_scene. A non-empty p_dump_dir also writes the visibility buffer, the depth and
-	// each phase's visible lists there for tests, read back once the GPU has them.
-	void render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir);
+	// Culls and draws every instance in p_scene. False when it drew nothing, so the visibility buffer and the uploaded
+	// instances don't belong to this frame. A non-empty p_dump_dir also writes the visibility buffer, the depth and each
+	// phase's visible lists there for tests, read back once the GPU has them.
+	bool render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir);
 	// After Forward+'s opaque pass: colours the pixels Track B drew by instance or meshlet.
 	void render_debug_view(RenderDataRD *p_render_data, DebugView p_view);
 
+	// What the shading passes read: this view's visibility buffer, and the instances and materials render() uploaded.
+	RID get_vis_buffer(RenderSceneBuffersRD *p_render_buffers) const { return _get_buffers(p_render_buffers)->vis_buffer; }
+	RID get_instance_buffer() const { return instance_buffer.rid; }
+	RID get_material_buffer() const { return material_buffer.rid; }
+
 private:
-	struct Buffer {
-		RID rid;
-		uint32_t size = 0;
-	};
+	using Buffer = PrismTrackBRD::Buffer;
 
 	bool initialized = false;
 	bool failed = false;
@@ -110,8 +114,6 @@ private:
 	RID cull_ubos[2]; // One per phase.
 	LocalVector<uint32_t> candidates;
 
-	static RID _compile(const char *p_name, const LocalVector<Pair<RD::ShaderStage, const char *>> &p_stages);
-	static void _ensure(Buffer &r_buffer, uint32_t p_size, BitField<RD::StorageBufferUsage> p_usage = 0);
 	RID _raster_pipeline(uint32_t p_masked, RD::FramebufferFormatID p_format);
 	Ref<PrismTrackBRasterBuffers> _get_buffers(RenderSceneBuffersRD *p_render_buffers) const;
 

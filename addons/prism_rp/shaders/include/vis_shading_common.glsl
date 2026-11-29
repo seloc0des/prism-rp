@@ -68,16 +68,39 @@ struct ShadeDispatch {
 };
 
 // ----------------------------------------------------------------------------
-// Deferred visibility shading uniforms (std140)
+// Deferred visibility shading uniforms (std140). The matrices are the ones Forward+ draws with: view_proj includes
+// this frame's TAA jitter and prev_view_proj last frame's, and taa_jitter holds both offsets in NDC so the motion
+// vectors leave them out, as Godot's do.
 // ----------------------------------------------------------------------------
+const uint PRISM_SHADE_FLAG_FOG                 = 1u << 0; // the environment's fog (SCENE_DATA_FLAGS_USE_FOG)
+const uint PRISM_SHADE_FLAG_DEPTH_FOG           = 1u << 1; // depth fog rather than exponential
+const uint PRISM_SHADE_FLAG_VOLUMETRIC_FOG      = 1u << 2;
+const uint PRISM_SHADE_FLAG_FOG_LEGACY_BLENDING = 1u << 3; // rendering/environment/fog/use_legacy_blending
+const uint PRISM_SHADE_FLAG_SUN                 = 1u << 4; // a directional light lights the scene
+const uint PRISM_SHADE_FLAG_MOTION_VECTORS      = 1u << 5; // write velocity
+const uint PRISM_SHADE_FLAG_OPAQUE_ALPHA        = 1u << 6; // colour alpha 1 (a transparent background), else 0
+const uint PRISM_SHADE_FLAG_COUNT               = 1u << 7; // count pixels into the debug counters
+const uint PRISM_SHADE_FLAG_ORTHOGONAL          = 1u << 8; // an orthographic camera
+
+// Debug counters, written only with PRISM_SHADE_FLAG_COUNT
+const uint PRISM_SHADE_COUNTER_COVERED  = 0u; // pixels holding a payload (vis_tile_classify)
+const uint PRISM_SHADE_COUNTER_RESOLVED = 1u; // normal_roughness writes (vis_resolve_normal_roughness)
+const uint PRISM_SHADE_COUNTER_SHADED   = 2u; // colour writes (vis_shade_materials)
+
 struct VisibilityShadeUBO {
     mat4  view_proj;
     mat4  prev_view_proj;
-    mat4  inv_view_proj;
-    vec4  camera_pos_and_exposure; // xyz = world camera pos, w = exposure (unused by these passes)
-    vec4  sun_dir_and_intensity;   // xyz = unit vector toward sun, w = illuminance
-    vec4  sun_color_and_ambient;   // rgb = linear Rec.709 sun colour, a = sky ambient fallback
+    mat4  view;                    // world to view
+    vec4  camera_pos;              // xyz = world camera position
+    vec4  taa_jitter;              // xy = this frame's jitter, zw = last frame's, in NDC
+    vec4  sun_dir_and_energy;      // xyz = unit vector toward the sun, w = Godot's directional light energy
+    vec4  sun_color_and_specular;  // rgb = linear Rec.709 sun colour, a = the light's specular amount
+    vec4  ambient_and_emission;    // rgb = flat ambient light, linear Rec.709; a = the camera's exposure normalization for emission
+    vec4  fog_color_and_density;   // rgb = fog light colour * energy, a = density
+    vec4  fog_height_and_depth;    // x = height, y = height density, z = depth begin, w = depth end
+    vec4  fog_params;              // x = depth curve, y = sun scatter, z = volumetric inverse length, w = volumetric detail spread
     uvec4 viewport_and_limits;     // xy = render resolution, z = tile_count_x, w = max_work_items
+    uvec4 flags;                   // x = PRISM_SHADE_FLAG_*
 };
 
 // ----------------------------------------------------------------------------
@@ -129,18 +152,6 @@ bool compute_barycentric_gradients(
     ddx_bary = (de_dx - bary * (de_dx.x + de_dx.y + de_dx.z)) / sum;
     ddy_bary = (de_dy - bary * (de_dy.x + de_dy.y + de_dy.z)) / sum;
     return true;
-}
-
-// Octahedral unit-vector encoding into [0, 1]^2. Decode with lumina_oct_decode(e * 2.0 - 1.0).
-// Note: vis_shade_materials writes WORLD-space normals; Lumina's Track A input is Godot's
-// view-space normal_roughness buffer, so a Track B Lumina input needs its own read path.
-vec2 encode_octahedral_normal(vec3 n) {
-    n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-8);
-    if (n.z < 0.0) {
-        vec2 sign_not_zero = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-        n.xy = (1.0 - abs(n.yx)) * sign_not_zero;
-    }
-    return n.xy * 0.5 + 0.5;
 }
 
 #endif // PRISM_VIS_SHADING_COMMON_GLSL

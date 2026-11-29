@@ -1,6 +1,6 @@
 #include "prism_track_b_raster.h"
 
-#include "prism_shaders.gen.h"
+#include "prism_track_b_rd.h"
 
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -11,8 +11,11 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 #define RB_PRISM_TRACK_B SNAME("prism_track_b")
+
+using namespace PrismTrackBRD;
 
 namespace {
 
@@ -39,24 +42,6 @@ Color empty_payload() {
 	return Color(value, value, value, value);
 }
 
-RID nearest_sampler() {
-	return RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-}
-
-RD::Uniform buffer_uniform(int p_binding, RID p_buffer) {
-	return RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, p_binding, p_buffer);
-}
-
-RD::Uniform sampled_uniform(int p_binding, RID p_texture) {
-	return RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, p_binding, Vector<RID>({ nearest_sampler(), p_texture }));
-}
-
-void write_file(const Vector<uint8_t> &p_data, const String &p_path) {
-	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE);
-	ERR_FAIL_COND_MSG(file.is_null(), vformat("[Prism RP] Can't write %s.", p_path));
-	file->store_buffer(p_data);
-}
-
 // Every frame's counters, one line per phase, so a test can find the frame where something changed.
 void append_counters(const Vector<uint8_t> &p_data, const String &p_path, int p_phase) {
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ_WRITE);
@@ -68,21 +53,6 @@ void append_counters(const Vector<uint8_t> &p_data, const String &p_path, int p_
 	file->seek_end();
 	file->store_string(vformat("phase%d %d %d %d\n", p_phase, counters[COUNTER_OPAQUE], counters[1], counters[COUNTER_MASKED]));
 }
-
-// The timestamps prism_telemetry pairs up, one per pass.
-void begin_pass(const char *p_name, uint32_t p_phase) {
-	RD::get_singleton()->capture_timestamp(vformat("prism_begin:%s_%d", p_name, p_phase + 1));
-}
-
-void end_pass() {
-	RD::get_singleton()->capture_timestamp("prism_end:");
-}
-
-struct StageOrder {
-	bool operator()(const RD::ShaderStageSPIRVData &p_a, const RD::ShaderStageSPIRVData &p_b) const {
-		return p_a.shader_stage < p_b.shader_stage;
-	}
-};
 
 } // namespace
 
@@ -150,41 +120,16 @@ PrismTrackBRaster::~PrismTrackBRaster() {
 	}
 }
 
-RID PrismTrackBRaster::_compile(const char *p_name, const LocalVector<Pair<RD::ShaderStage, const char *>> &p_stages) {
-	RD *rd = RD::get_singleton();
-	Vector<RD::ShaderStageSPIRVData> stages;
-	for (const Pair<RD::ShaderStage, const char *> &stage : p_stages) {
-		const PrismEmbeddedShader *embedded = nullptr;
-		for (const PrismEmbeddedShader &shader : PRISM_EMBEDDED_SHADERS) {
-			if (strcmp(shader.name, stage.second) == 0) {
-				embedded = &shader;
-			}
-		}
-		ERR_FAIL_NULL_V_MSG(embedded, RID(), vformat("[Prism RP] %s isn't among the embedded shaders.", stage.second));
-
-		String error;
-		RD::ShaderStageSPIRVData data;
-		data.shader_stage = stage.first;
-		data.spirv = rd->shader_compile_spirv_from_source(stage.first, String::utf8(embedded->source), RD::SHADER_LANGUAGE_GLSL, &error);
-		ERR_FAIL_COND_V_MSG(data.spirv.is_empty(), RID(), vformat("[Prism RP] %s doesn't compile: %s", stage.second, error));
-		stages.push_back(data);
-	}
-	// In stage order, as RDShaderSPIRV hands them over: lavapipe fails to create a pipeline from a shader whose mesh
-	// stage comes before its fragment stage.
-	stages.sort_custom<StageOrder>();
-	return rd->shader_create_from_spirv(stages, p_name);
-}
-
 bool PrismTrackBRaster::initialize() {
 	if (initialized || failed) {
 		return initialized;
 	}
 	RD *rd = RD::get_singleton();
-	cull_shader = _compile("Prism Track B cull", { { RD::SHADER_STAGE_COMPUTE, "vis_cull_meshlets.comp.glsl" } });
-	hi_z_shader = _compile("Prism Track B Hi-Z", { { RD::SHADER_STAGE_COMPUTE, "vis_hi_z_build.comp.glsl" } });
-	debug_shader = _compile("Prism Track B debug view", { { RD::SHADER_STAGE_COMPUTE, "vis_debug_view.comp.glsl" } });
-	raster_shaders[0] = _compile("Prism Track B raster", { { RD::SHADER_STAGE_MESH, "vis_raster.mesh.glsl" }, { RD::SHADER_STAGE_FRAGMENT, "vis_raster_ms.frag.glsl" } });
-	raster_shaders[1] = _compile("Prism Track B masked raster", { { RD::SHADER_STAGE_MESH, "vis_raster_masked.mesh.glsl" }, { RD::SHADER_STAGE_FRAGMENT, "vis_raster_ms_masked.frag.glsl" } });
+	cull_shader = compile("Prism Track B cull", { { RD::SHADER_STAGE_COMPUTE, "vis_cull_meshlets.comp.glsl" } });
+	hi_z_shader = compile("Prism Track B Hi-Z", { { RD::SHADER_STAGE_COMPUTE, "vis_hi_z_build.comp.glsl" } });
+	debug_shader = compile("Prism Track B debug view", { { RD::SHADER_STAGE_COMPUTE, "vis_debug_view.comp.glsl" } });
+	raster_shaders[0] = compile("Prism Track B raster", { { RD::SHADER_STAGE_MESH, "vis_raster.mesh.glsl" }, { RD::SHADER_STAGE_FRAGMENT, "vis_raster_ms.frag.glsl" } });
+	raster_shaders[1] = compile("Prism Track B masked raster", { { RD::SHADER_STAGE_MESH, "vis_raster_masked.mesh.glsl" }, { RD::SHADER_STAGE_FRAGMENT, "vis_raster_ms_masked.frag.glsl" } });
 	if (cull_shader.is_null() || hi_z_shader.is_null() || debug_shader.is_null() || raster_shaders[0].is_null() || raster_shaders[1].is_null()) {
 		failed = true;
 		return false;
@@ -200,18 +145,6 @@ bool PrismTrackBRaster::initialize() {
 	}
 	initialized = true;
 	return true;
-}
-
-void PrismTrackBRaster::_ensure(Buffer &r_buffer, uint32_t p_size, BitField<RD::StorageBufferUsage> p_usage) {
-	if (r_buffer.rid.is_valid() && r_buffer.size >= p_size) {
-		return;
-	}
-	RD *rd = RD::get_singleton();
-	if (r_buffer.rid.is_valid()) {
-		rd->free_rid(r_buffer.rid);
-	}
-	r_buffer.size = MAX(MAX(p_size, r_buffer.size * 2), 1024u);
-	r_buffer.rid = rd->storage_buffer_create(r_buffer.size, {}, p_usage);
 }
 
 RID PrismTrackBRaster::_raster_pipeline(uint32_t p_masked, RD::FramebufferFormatID p_format) {
@@ -243,11 +176,9 @@ Ref<PrismTrackBRasterBuffers> PrismTrackBRaster::_get_buffers(RenderSceneBuffers
 // The view-projection Forward+ draws the main view with (RenderSceneDataRD::update_ubo), and last frame's.
 void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z) const {
 	const RenderSceneDataRD *scene = p_render_data->scene_data;
-	const Projection view_proj = scene->get_cam_projection() * Projection(scene->cam_transform.affine_inverse());
-	Projection prev_correction;
-	prev_correction.set_depth_correction(true);
-	prev_correction.add_jitter_offset(scene->prev_taa_jitter);
-	const Projection prev_view_proj = prev_correction * scene->prev_cam_projection * Projection(scene->prev_cam_transform.affine_inverse());
+	Projection view_proj;
+	Projection prev_view_proj;
+	view_projections(scene, view_proj, prev_view_proj);
 
 	VisibilityCullUBO ubo = {};
 	RendererRD::MaterialStorage::store_camera(view_proj, ubo.view_proj);
@@ -361,9 +292,9 @@ void PrismTrackBRaster::_read_back(RID p_buffer, const String &p_path) {
 	RD::get_singleton()->buffer_get_data_async(p_buffer, callable_mp_static(&write_file).bind(p_path));
 }
 
-void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir) {
+bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir) {
 	if (!initialized) {
-		return;
+		return false;
 	}
 	RD *rd = RD::get_singleton();
 	RenderSceneBuffersRD *render_buffers = p_render_data->render_buffers.ptr();
@@ -378,7 +309,7 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 		if (!p_dump_dir.is_empty()) {
 			_dump(*_get_buffers(render_buffers).ptr(), depth, 0, p_dump_dir);
 		}
-		return;
+		return false;
 	}
 	const Ref<PrismTrackBRasterBuffers> buffers = _get_buffers(render_buffers);
 
@@ -391,15 +322,15 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 		}
 	}
 	const uint32_t candidate_count = candidates.size() / 2;
-	ERR_FAIL_COND_MSG(candidate_count > MAX_GROUPS * CULL_GROUP_SIZE, "[Prism RP] Track B owns more meshlets than one dispatch can cull, so it draws none.");
+	ERR_FAIL_COND_V_MSG(candidate_count > MAX_GROUPS * CULL_GROUP_SIZE, false, "[Prism RP] Track B owns more meshlets than one dispatch can cull, so it draws none.");
 
 	const LocalVector<Material> &materials = p_scene.get_materials().get_materials();
-	_ensure(instance_buffer, instances.size() * sizeof(Instance));
-	_ensure(material_buffer, materials.size() * sizeof(Material));
-	_ensure(candidate_buffer, candidates.size() * sizeof(uint32_t));
-	_ensure(false_negative_buffer, candidate_count * VISIBLE_MESHLET_SIZE);
-	_ensure(visible_buffer, 2 * candidate_count * VISIBLE_MESHLET_SIZE);
-	_ensure(draw_buffer, 2 * candidate_count * DRAW_COMMAND_SIZE);
+	ensure(instance_buffer, instances.size() * sizeof(Instance));
+	ensure(material_buffer, materials.size() * sizeof(Material));
+	ensure(candidate_buffer, candidates.size() * sizeof(uint32_t));
+	ensure(false_negative_buffer, candidate_count * VISIBLE_MESHLET_SIZE);
+	ensure(visible_buffer, 2 * candidate_count * VISIBLE_MESHLET_SIZE);
+	ensure(draw_buffer, 2 * candidate_count * DRAW_COMMAND_SIZE);
 	rd->buffer_update(instance_buffer.rid, 0, instances.size() * sizeof(Instance), instances.ptr());
 	rd->buffer_update(material_buffer.rid, 0, materials.size() * sizeof(Material), materials.ptr());
 	rd->buffer_update(candidate_buffer.rid, 0, candidates.size() * sizeof(uint32_t), candidates.ptr());
@@ -413,24 +344,8 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 	const RendererRD::MeshStorage::TrackBBuffers geometry = RendererRD::MeshStorage::get_singleton()->track_b_get_buffers();
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(buffers->vis_buffer, depth);
 
-	// The alpha-tested list samples each material's albedo alpha: every slot is bound, the unused ones to white.
-	const RendererRD::MaterialStorage::Samplers samplers = render_buffers->get_samplers();
-	const RID white = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
-	const LocalVector<PrismTrackBMaterials::TextureSlot> &slots = p_scene.get_materials().get_texture_slots();
-	RD::Uniform textures;
-	textures.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-	textures.binding = 9;
-	for (uint32_t i = 0; i < PrismTrackBMaterials::TEXTURE_SLOTS; i++) {
-		if (i < slots.size()) {
-			// BaseMaterial3D's filters are RSE's, one place further on (RSE's first is "default").
-			const RSE::CanvasItemTextureFilter filter = RSE::CanvasItemTextureFilter(slots[i].filter + 1);
-			textures.append_id(samplers.get_sampler(filter, slots[i].repeat ? RSE::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED : RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
-			textures.append_id(slots[i].texture);
-		} else {
-			textures.append_id(nearest_sampler());
-			textures.append_id(white);
-		}
-	}
+	// The alpha-tested list samples each material's albedo alpha.
+	const RD::Uniform textures = material_textures(9, p_scene.get_materials(), render_buffers->get_samplers());
 	const RD::Uniform raster_uniforms[] = {
 		RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, cull_ubos[0]),
 		buffer_uniform(1, geometry.meshlets),
@@ -449,10 +364,10 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 	// Phase 1 draws what last frame's depth doesn't hide and queues the rest. Phase 2 tests those against this frame's
 	// depth, which now holds phase 1's meshlets too.
 	for (uint32_t phase = 0; phase < 2; phase++) {
-		begin_pass("meshlet_cull", phase);
+		begin_pass(vformat("meshlet_cull_%d", phase + 1));
 		_cull(phase, buffers->hi_z, candidate_count, geometry);
 		end_pass();
-		begin_pass("visbuf_raster", phase);
+		begin_pass(vformat("visbuf_raster_%d", phase + 1));
 		_draw(framebuffer, phase == 0, opaque_set, masked_set);
 		end_pass();
 		if (!p_dump_dir.is_empty()) {
@@ -460,7 +375,7 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 			rd->buffer_get_data_async(counter_buffer, callable_mp_static(&append_counters).bind(p_dump_dir.path_join("counters.log"), phase + 1));
 			_read_back(visible_buffer.rid, p_dump_dir.path_join(vformat("phase%d_visible.bin", phase + 1)));
 		}
-		begin_pass("visbuf_hi_z", phase);
+		begin_pass(vformat("visbuf_hi_z_%d", phase + 1));
 		_build_hi_z(depth, *buffers.ptr());
 		end_pass();
 		if (phase == 0) {
@@ -470,9 +385,10 @@ void PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 	buffers->hi_z_valid = true;
 
 	if (!p_dump_dir.is_empty()) {
-		rd->texture_get_data_async(buffers->vis_buffer, 0, callable_mp_static(&write_file).bind(p_dump_dir.path_join("vis.bin")));
+		rd->texture_get_data_async(buffers->vis_buffer, 0, callable_mp_static(&write_readback).bind(p_dump_dir, "vis", RSG::rasterizer->get_frame_number()));
 		_dump(*buffers.ptr(), depth, candidate_count, p_dump_dir);
 	}
+	return true;
 }
 
 // Forward+'s depth can't be copied from, so the Hi-Z shader's first pass copies it into a texture that can.
@@ -495,7 +411,7 @@ void PrismTrackBRaster::_dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, 
 	rd->compute_list_set_push_constant(list, &push_constants, sizeof(push_constants));
 	rd->compute_list_dispatch(list, (p_buffers.size.x + IMAGE_GROUP_SIZE - 1) / IMAGE_GROUP_SIZE, (p_buffers.size.y + IMAGE_GROUP_SIZE - 1) / IMAGE_GROUP_SIZE, 1);
 	rd->compute_list_end();
-	rd->texture_get_data_async(p_buffers.depth_copy, 0, callable_mp_static(&write_file).bind(p_dump_dir.path_join("depth.bin")));
+	rd->texture_get_data_async(p_buffers.depth_copy, 0, callable_mp_static(&write_readback).bind(p_dump_dir, "depth", RSG::rasterizer->get_frame_number()));
 	Dictionary raster;
 	raster["width"] = p_buffers.size.x;
 	raster["height"] = p_buffers.size.y;
