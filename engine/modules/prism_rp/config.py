@@ -1,4 +1,7 @@
 def can_build(env, platform):
+    # The meshlet builder calls meshoptimizer. Declaring it sorts this module after meshoptimizer, which puts this
+    # module's library first on the link line, so the linker resolves those calls.
+    env.module_add_dependencies("prism_rp", ["meshoptimizer"])
     # The Godot editor is Linux only; shipped games target Linux and Windows.
     return platform in ("linuxbsd", "windows")
 

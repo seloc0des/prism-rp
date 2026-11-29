@@ -10,6 +10,10 @@
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/rendering_device.h"
 
+#ifdef TOOLS_ENABLED
+#include "editor/prism_meshlet_import_plugin.h"
+#endif
+
 namespace {
 
 const char *TRACK_B_SETTING = "rendering/prism_rp/track_b";
@@ -92,6 +96,10 @@ RendererSceneRenderRD *scene_renderer_factory() {
 	return install ? memnew(PrismSceneRenderer(mode == TRACK_B_FORCE)) : nullptr;
 }
 
+#ifdef TOOLS_ENABLED
+Ref<PrismMeshletImportPlugin> meshlet_import_plugin;
+#endif
+
 } // namespace
 
 // SERVERS runs before the display server and the rendering server are created, so the setting exists by the time the
@@ -104,11 +112,21 @@ void initialize_prism_rp_module(ModuleInitializationLevel p_level) {
 	} else if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
 		print_line("[Prism RP] engine module loaded");
 		print_verbose(vformat("[Prism RP] %d Track B shaders embedded", int(sizeof(PRISM_EMBEDDED_SHADERS) / sizeof(PRISM_EMBEDDED_SHADERS[0]))));
+#ifdef TOOLS_ENABLED
+	} else if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		meshlet_import_plugin.instantiate();
+		ResourceImporterScene::add_post_importer_plugin(meshlet_import_plugin);
+#endif
 	}
 }
 
 void uninitialize_prism_rp_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		RendererCompositorRD::scene_renderer_factory = nullptr;
+#ifdef TOOLS_ENABLED
+	} else if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		ResourceImporterScene::remove_post_importer_plugin(meshlet_import_plugin);
+		meshlet_import_plugin.unref();
+#endif
 	}
 }

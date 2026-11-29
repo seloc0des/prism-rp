@@ -1,0 +1,555 @@
+diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
+index 420702a..67577bd 100644
+--- a/drivers/gles3/storage/mesh_storage.cpp
++++ b/drivers/gles3/storage/mesh_storage.cpp
+@@ -357,6 +357,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
+ 	s->mesh_to_skeleton_xform = p_surface.mesh_to_skeleton_xform;
+ 
+ 	s->uv_scale = new_surface.uv_scale;
++	s->track_b_data = new_surface.track_b_data;
+ 
+ 	if (new_surface.skin_data.size() || mesh->blend_shape_count > 0) {
+ 		// Size must match the size of the vertex array.
+@@ -667,6 +668,7 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int
+ 	}
+ 
+ 	sd.uv_scale = s.uv_scale;
++	sd.track_b_data = s.track_b_data;
+ 
+ 	return sd;
+ }
+diff --git a/drivers/gles3/storage/mesh_storage.h b/drivers/gles3/storage/mesh_storage.h
+index d9ab1b7..2f2d33c 100644
+--- a/drivers/gles3/storage/mesh_storage.h
++++ b/drivers/gles3/storage/mesh_storage.h
+@@ -117,6 +117,8 @@ struct Mesh {
+ 
+ 		Vector4 uv_scale;
+ 
++		Vector<uint8_t> track_b_data; // Prism RP: kept only so saving the mesh keeps it.
++
+ 		struct BlendShape {
+ 			GLuint vertex_buffer = 0;
+ 			GLuint vertex_array = 0;
+diff --git a/scene/resources/mesh.cpp b/scene/resources/mesh.cpp
+index 383c28f..ce55d38 100644
+--- a/scene/resources/mesh.cpp
++++ b/scene/resources/mesh.cpp
+@@ -1557,6 +1557,11 @@ Array ArrayMesh::_get_surfaces() const {
+ 			data["blend_shapes"] = surface.blend_shape_data;
+ 		}
+ 
++		// Prism RP: Track B meshlets. Stock Godot ignores the key, so a project still opens there.
++		if (surface.track_b_data.size()) {
++			data["prism_track_b"] = surface.track_b_data;
++		}
++
+ 		if (surfaces[i].material.is_valid()) {
+ 			data["material"] = surfaces[i].material;
+ 		}
+@@ -1642,6 +1647,10 @@ void ArrayMesh::_set_surfaces(const Array &p_surfaces) {
+ 			surface.blend_shape_data = d["blend_shapes"];
+ 		}
+ 
++		if (d.has("prism_track_b")) {
++			surface.track_b_data = d["prism_track_b"];
++		}
++
+ 		Ref<Material> material;
+ 		if (d.has("material")) {
+ 			material = d["material"];
+diff --git a/servers/rendering/dummy/storage/mesh_storage.h b/servers/rendering/dummy/storage/mesh_storage.h
+index 04ba8cd..3a5e893 100644
+--- a/servers/rendering/dummy/storage/mesh_storage.h
++++ b/servers/rendering/dummy/storage/mesh_storage.h
+@@ -96,6 +96,7 @@ public:
+ 		s->blend_shape_data = p_surface.blend_shape_data;
+ 		s->uv_scale = p_surface.uv_scale;
+ 		s->material = p_surface.material;
++		s->track_b_data = p_surface.track_b_data; // Prism RP: kept so a headless import saves it.
+ 		m->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
+ 	}
+ 
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+index b5c69b4..bda51bd 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+@@ -47,6 +47,16 @@ MeshStorage::MeshStorage() {
+ 
+ 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
+ 
++	using TrackBHeader = RenderingServerTypes::TrackBDataHeader;
++	track_b_pools[TRACK_B_POOL_MESHLETS].strides[0] = TrackBHeader::MESHLET_STRIDE;
++	track_b_pools[TRACK_B_POOL_MESHLET_VERTICES].strides[0] = sizeof(uint32_t);
++	track_b_pools[TRACK_B_POOL_MESHLET_TRIANGLES].strides[0] = sizeof(uint32_t);
++	track_b_pools[TRACK_B_POOL_VERTICES].strides[0] = TrackBHeader::POSITION_STRIDE;
++	track_b_pools[TRACK_B_POOL_VERTICES].strides[1] = TrackBHeader::ATTRIBUTE_STRIDE;
++	for (TrackBPool &pool : track_b_pools) {
++		pool.buffer_count = pool.strides[1] ? 2 : 1;
++	}
++
+ 	//default rd buffers
+ 	{
+ 		Vector<uint8_t> buffer;
+@@ -197,6 +207,14 @@ MeshStorage::~MeshStorage() {
+ 
+ 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
+ 
++	for (TrackBPool &pool : track_b_pools) {
++		for (uint32_t i = 0; i < pool.buffer_count; i++) {
++			if (pool.buffers[i].is_valid()) {
++				RD::get_singleton()->free_rid(pool.buffers[i]);
++			}
++		}
++	}
++
+ 	singleton = nullptr;
+ }
+ 
+@@ -442,6 +460,22 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
+ 
+ 	s->uv_scale = new_surface.uv_scale;
+ 
++	if (!new_surface.track_b_data.is_empty() && _track_b_keeps_data()) {
++		const char *reason = _track_b_validate(new_surface.track_b_data, new_surface.primitive, new_surface.vertex_count);
++		if (reason) {
++			ERR_PRINT(vformat("Mesh '%s': dropped the Track B data of surface %d because %s.", mesh->path, mesh->surface_count, reason));
++		} else {
++			s->track_b = memnew(TrackBSurface);
++			memcpy(&s->track_b->header, new_surface.track_b_data.ptr(), sizeof(RenderingServerTypes::TrackBDataHeader));
++			s->track_b->vertex_count = new_surface.vertex_count;
++			s->track_b->pending = new_surface.track_b_data;
++			if (track_b_uploads.is_set()) {
++				MutexLock lock(track_b_mutex);
++				track_b_pending.push_back(s->track_b);
++			}
++		}
++	}
++
+ 	if (mesh->blend_shape_count > 0) {
+ 		s->blend_shape_buffer = RD::get_singleton()->storage_buffer_create(new_surface.blend_shape_data.size(), new_surface.blend_shape_data);
+ 		s->blend_shape_buffer_size = new_surface.blend_shape_data.size();
+@@ -545,9 +579,237 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
+ 		RD::get_singleton()->free_rid(s.blend_shape_buffer);
+ 	}
+ 
++	if (s.track_b) {
++		_track_b_free(s.track_b);
++	}
++
+ 	memdelete(p_mesh->surfaces[p_surface]);
+ }
+ 
++/* Prism RP: Track B geometry */
++
++// Returns why the data can't be used, or nullptr. It comes from a file and the shaders index the pools with it, so every
++// count and offset is checked before any of it reaches the GPU.
++const char *MeshStorage::_track_b_validate(const Vector<uint8_t> &p_data, RSE::PrimitiveType p_primitive, uint32_t p_vertex_count) {
++	using Header = RenderingServerTypes::TrackBDataHeader;
++	if (p_primitive != RSE::PRIMITIVE_TRIANGLES) {
++		return "the surface isn't made of triangles";
++	}
++	if (p_data.size() < int64_t(sizeof(Header))) {
++		return "it's shorter than its header";
++	}
++	Header header;
++	memcpy(&header, p_data.ptr(), sizeof(Header));
++	if (header.version != Header::VERSION) {
++		return "its version is unknown";
++	}
++	if (header.meshlet_count == 0 || p_vertex_count == 0) {
++		return "it has no meshlets";
++	}
++	const uint64_t expected_size = sizeof(Header) + uint64_t(header.meshlet_count) * Header::MESHLET_STRIDE +
++			(uint64_t(header.meshlet_vertex_count) + header.meshlet_triangle_count) * sizeof(uint32_t) +
++			uint64_t(p_vertex_count) * (Header::POSITION_STRIDE + Header::ATTRIBUTE_STRIDE);
++	if (uint64_t(p_data.size()) != expected_size) {
++		return "its size doesn't match its header";
++	}
++
++	const uint8_t *meshlets = p_data.ptr() + sizeof(Header);
++	const uint32_t *meshlet_vertices = reinterpret_cast<const uint32_t *>(meshlets + uint64_t(header.meshlet_count) * Header::MESHLET_STRIDE);
++	const uint32_t *meshlet_triangles = meshlet_vertices + header.meshlet_vertex_count;
++	for (uint32_t i = 0; i < header.meshlet_count; i++) {
++		uint32_t m[4]; // vertex_offset, triangle_offset, vertex_count, triangle_count
++		memcpy(m, meshlets + uint64_t(i) * Header::MESHLET_STRIDE, sizeof(m));
++		if (m[2] == 0 || m[2] > Header::MAX_MESHLET_VERTICES || m[3] == 0 || m[3] > Header::MAX_MESHLET_TRIANGLES) {
++			return "a meshlet is outside the mesh shader's limits";
++		}
++		if (uint64_t(m[0]) + m[2] > header.meshlet_vertex_count || uint64_t(m[1]) + m[3] > header.meshlet_triangle_count) {
++			return "a meshlet points past the meshlet vertices or triangles";
++		}
++		for (uint32_t t = 0; t < m[3]; t++) {
++			const uint32_t triangle = meshlet_triangles[m[1] + t];
++			if ((triangle & 0xff) >= m[2] || ((triangle >> 8) & 0xff) >= m[2] || ((triangle >> 16) & 0xff) >= m[2]) {
++				return "a triangle points past its meshlet's vertices";
++			}
++		}
++	}
++	for (uint32_t i = 0; i < header.meshlet_vertex_count; i++) {
++		if (meshlet_vertices[i] >= p_vertex_count) {
++			return "a meshlet vertex points past the surface's vertices";
++		}
++	}
++	return nullptr;
++}
++
++// First fit. Without a free range big enough, the pool grows to at least double and keeps what it holds; RD frees the
++// old buffers once the frames using them are done. Fails only when a buffer would pass RD's 4 GiB limit.
++bool MeshStorage::_track_b_allocate(TrackBPool &p_pool, uint32_t p_count, TrackBRange &r_range) {
++	for (uint32_t i = 0; i < p_pool.free_ranges.size(); i++) {
++		TrackBRange &free_range = p_pool.free_ranges[i];
++		if (free_range.count >= p_count) {
++			r_range = { free_range.offset, p_count };
++			free_range.offset += p_count;
++			free_range.count -= p_count;
++			if (free_range.count == 0) {
++				p_pool.free_ranges.remove_at(i);
++			}
++			return true;
++		}
++	}
++
++	const uint32_t max_stride = MAX(p_pool.strides[0], p_pool.strides[1]);
++	const uint64_t max_capacity = UINT32_MAX / max_stride;
++	if (uint64_t(p_pool.capacity) + p_count > max_capacity) {
++		return false;
++	}
++	const uint32_t min_capacity = 4096;
++	const uint32_t new_capacity = uint32_t(MIN(MAX(MAX(uint64_t(p_pool.capacity) * 2, uint64_t(p_pool.capacity) + p_count), uint64_t(min_capacity)), max_capacity));
++
++	RID new_buffers[2];
++	for (uint32_t i = 0; i < p_pool.buffer_count; i++) {
++		new_buffers[i] = RD::get_singleton()->storage_buffer_create(new_capacity * p_pool.strides[i]);
++		if (new_buffers[i].is_null()) {
++			for (uint32_t j = 0; j < i; j++) {
++				RD::get_singleton()->free_rid(new_buffers[j]);
++			}
++			return false;
++		}
++	}
++	for (uint32_t i = 0; i < p_pool.buffer_count; i++) {
++		if (p_pool.buffers[i].is_valid()) {
++			RD::get_singleton()->buffer_copy(p_pool.buffers[i], new_buffers[i], 0, 0, p_pool.capacity * p_pool.strides[i]);
++			RD::get_singleton()->free_rid(p_pool.buffers[i]);
++		}
++		p_pool.buffers[i] = new_buffers[i];
++	}
++	_track_b_release(p_pool, { p_pool.capacity, new_capacity - p_pool.capacity });
++	p_pool.capacity = new_capacity;
++	return _track_b_allocate(p_pool, p_count, r_range);
++}
++
++void MeshStorage::_track_b_release(TrackBPool &p_pool, const TrackBRange &p_range) {
++	LocalVector<TrackBRange> &free_ranges = p_pool.free_ranges;
++	uint32_t i = 0;
++	while (i < free_ranges.size() && free_ranges[i].offset < p_range.offset) {
++		i++;
++	}
++	free_ranges.insert(i, p_range);
++	if (i + 1 < free_ranges.size() && free_ranges[i].offset + free_ranges[i].count == free_ranges[i + 1].offset) {
++		free_ranges[i].count += free_ranges[i + 1].count;
++		free_ranges.remove_at(i + 1);
++	}
++	if (i > 0 && free_ranges[i - 1].offset + free_ranges[i - 1].count == free_ranges[i].offset) {
++		free_ranges[i - 1].count += free_ranges[i].count;
++		free_ranges.remove_at(i);
++	}
++}
++
++// Copies one surface's sections into the pools. The meshlets' offsets are rebased onto the pools on the way in.
++void MeshStorage::_track_b_upload(TrackBSurface *p_surface) {
++	using Header = RenderingServerTypes::TrackBDataHeader;
++	const Header &header = p_surface->header;
++	const uint32_t counts[TRACK_B_POOL_MAX] = { header.meshlet_count, header.meshlet_vertex_count, header.meshlet_triangle_count, p_surface->vertex_count };
++	for (int i = 0; i < TRACK_B_POOL_MAX; i++) {
++		if (!_track_b_allocate(track_b_pools[i], counts[i], p_surface->ranges[i])) {
++			for (int j = 0; j < i; j++) {
++				_track_b_release(track_b_pools[j], p_surface->ranges[j]);
++			}
++			ERR_PRINT("A surface's Track B data doesn't fit in the scene-wide buffers, so Forward+ draws it.");
++			return;
++		}
++	}
++
++	const uint8_t *src = p_surface->pending.ptr() + sizeof(Header);
++	LocalVector<uint8_t> meshlets;
++	meshlets.resize(header.meshlet_count * Header::MESHLET_STRIDE);
++	memcpy(meshlets.ptr(), src, meshlets.size());
++	for (uint32_t i = 0; i < header.meshlet_count; i++) {
++		uint32_t *offsets = reinterpret_cast<uint32_t *>(meshlets.ptr() + i * Header::MESHLET_STRIDE);
++		offsets[0] += p_surface->ranges[TRACK_B_POOL_MESHLET_VERTICES].offset;
++		offsets[1] += p_surface->ranges[TRACK_B_POOL_MESHLET_TRIANGLES].offset;
++	}
++	src += meshlets.size();
++
++	RD *rd = RD::get_singleton();
++	const TrackBRange *ranges = p_surface->ranges;
++	rd->buffer_update(track_b_pools[TRACK_B_POOL_MESHLETS].buffers[0], ranges[TRACK_B_POOL_MESHLETS].offset * Header::MESHLET_STRIDE, meshlets.size(), meshlets.ptr());
++	for (int i = TRACK_B_POOL_MESHLET_VERTICES; i < TRACK_B_POOL_MAX; i++) {
++		const TrackBPool &pool = track_b_pools[i];
++		for (uint32_t b = 0; b < pool.buffer_count; b++) {
++			const uint32_t size = ranges[i].count * pool.strides[b];
++			rd->buffer_update(pool.buffers[b], ranges[i].offset * pool.strides[b], size, src);
++			src += size;
++		}
++	}
++
++	p_surface->pending = Vector<uint8_t>();
++	p_surface->resident = true;
++	print_verbose(vformat("[Prism RP] Track B uploaded a surface: %d meshlets at %d, %d vertices at %d.", header.meshlet_count,
++			ranges[TRACK_B_POOL_MESHLETS].offset, p_surface->vertex_count, ranges[TRACK_B_POOL_VERTICES].offset));
++}
++
++void MeshStorage::_track_b_upload_pending() {
++	if (!track_b_uploads.is_set()) {
++		return;
++	}
++	LocalVector<TrackBSurface *> batch;
++	{
++		MutexLock lock(track_b_mutex);
++		batch = track_b_pending;
++		track_b_pending.clear();
++	}
++	for (TrackBSurface *surface : batch) {
++		_track_b_upload(surface);
++	}
++}
++
++void MeshStorage::_track_b_free(TrackBSurface *p_surface) {
++	if (p_surface->resident) {
++		for (int i = 0; i < TRACK_B_POOL_MAX; i++) {
++			_track_b_release(track_b_pools[i], p_surface->ranges[i]);
++		}
++	} else {
++		MutexLock lock(track_b_mutex);
++		track_b_pending.erase(p_surface);
++	}
++	memdelete(p_surface);
++}
++
++// Reads the data back in the layout it arrived in, undoing the rebasing. Like the rest of mesh_get_surface, this
++// stalls on the GPU, so it's for saving.
++Vector<uint8_t> MeshStorage::_track_b_get_data(const TrackBSurface *p_surface) const {
++	if (!p_surface->resident) {
++		return p_surface->pending;
++	}
++
++	using Header = RenderingServerTypes::TrackBDataHeader;
++	const TrackBRange *ranges = p_surface->ranges;
++	uint64_t size = sizeof(Header);
++	for (int i = 0; i < TRACK_B_POOL_MAX; i++) {
++		size += uint64_t(ranges[i].count) * (track_b_pools[i].strides[0] + track_b_pools[i].strides[1]);
++	}
++	Vector<uint8_t> data;
++	data.resize(size);
++	uint8_t *dst = data.ptrw();
++	memcpy(dst, &p_surface->header, sizeof(Header));
++	dst += sizeof(Header);
++	for (int i = 0; i < TRACK_B_POOL_MAX; i++) {
++		const TrackBPool &pool = track_b_pools[i];
++		for (uint32_t b = 0; b < pool.buffer_count; b++) {
++			const Vector<uint8_t> section = RD::get_singleton()->buffer_get_data(pool.buffers[b], ranges[i].offset * pool.strides[b], ranges[i].count * pool.strides[b]);
++			memcpy(dst, section.ptr(), section.size());
++			dst += section.size();
++		}
++	}
++
++	uint8_t *meshlets = data.ptrw() + sizeof(Header);
++	for (uint32_t i = 0; i < p_surface->header.meshlet_count; i++) {
++		uint32_t *offsets = reinterpret_cast<uint32_t *>(meshlets + i * Header::MESHLET_STRIDE);
++		offsets[0] -= ranges[TRACK_B_POOL_MESHLET_VERTICES].offset;
++		offsets[1] -= ranges[TRACK_B_POOL_MESHLET_TRIANGLES].offset;
++	}
++	return data;
++}
++
+ int MeshStorage::mesh_get_blend_shape_count(RID p_mesh) const {
+ 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+ 	ERR_FAIL_NULL_V(mesh, -1);
+@@ -683,6 +945,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int
+ 		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
+ 	}
+ 
++	if (s.track_b) {
++		sd.track_b_data = _track_b_get_data(s.track_b);
++	}
++
+ 	return sd;
+ }
+ 
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+index b409f94..0f5d913 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+@@ -30,6 +30,8 @@
+ 
+ #pragma once
+ 
++#include "core/os/mutex.h"
++#include "core/templates/safe_refcount.h"
+ #include "core/templates/local_vector.h"
+ #include "core/templates/rid_owner.h"
+ #include "core/templates/self_list.h"
+@@ -72,6 +74,66 @@ private:
+ 
+ 	RID mesh_default_rd_buffers[DEFAULT_RD_BUFFER_MAX];
+ 
++	/* Prism RP: Track B geometry */
++
++	// Track B draws every surface it owns from one set of scene-wide buffers, one pool per section of
++	// SurfaceData::track_b_data. Positions and vertex attributes share the vertex pool's ranges, so a surface has one
++	// vertex base in both.
++	enum TrackBPoolType {
++		TRACK_B_POOL_MESHLETS,
++		TRACK_B_POOL_MESHLET_VERTICES,
++		TRACK_B_POOL_MESHLET_TRIANGLES,
++		TRACK_B_POOL_VERTICES,
++		TRACK_B_POOL_MAX,
++	};
++
++	struct TrackBRange {
++		uint32_t offset = 0; // In elements.
++		uint32_t count = 0;
++	};
++
++	struct TrackBPool {
++		uint32_t strides[2] = {};
++		uint32_t buffer_count = 0;
++		RID buffers[2];
++		uint32_t capacity = 0; // In elements.
++		LocalVector<TrackBRange> free_ranges; // Sorted by offset, none touching.
++	};
++
++	// One surface's Track B data. It stays in `pending` until the render thread uploads it, and for good if Track B is
++	// off or the data doesn't fit; Forward+ draws the surface then, and saving the mesh still keeps the data.
++	struct TrackBSurface {
++		RenderingServerTypes::TrackBDataHeader header;
++		uint32_t vertex_count = 0;
++		Vector<uint8_t> pending;
++		bool resident = false;
++		TrackBRange ranges[TRACK_B_POOL_MAX];
++	};
++
++	// Surfaces can be added on loader threads, but RD refuses buffer copies while a draw or compute list is open, so
++	// uploads wait for _track_b_upload_pending() on the render thread. Everything else here runs there too, so the
++	// mutex guards only the pending list.
++	TrackBPool track_b_pools[TRACK_B_POOL_MAX];
++	LocalVector<TrackBSurface *> track_b_pending;
++	Mutex track_b_mutex;
++	SafeFlag track_b_uploads;
++
++	// The editor keeps the data to save it again. A game keeps it only when Track B can draw it.
++	bool _track_b_keeps_data() const {
++#ifdef TOOLS_ENABLED
++		return true;
++#else
++		return track_b_uploads.is_set();
++#endif
++	}
++
++	static const char *_track_b_validate(const Vector<uint8_t> &p_data, RSE::PrimitiveType p_primitive, uint32_t p_vertex_count);
++	bool _track_b_allocate(TrackBPool &p_pool, uint32_t p_count, TrackBRange &r_range);
++	static void _track_b_release(TrackBPool &p_pool, const TrackBRange &p_range);
++	void _track_b_upload(TrackBSurface *p_surface);
++	void _track_b_free(TrackBSurface *p_surface);
++	Vector<uint8_t> _track_b_get_data(const TrackBSurface *p_surface) const;
++
+ 	struct MeshInstance;
+ 
+ 	struct Mesh {
+@@ -151,6 +213,8 @@ private:
+ 			uint64_t particles_render_pass = 0;
+ 
+ 			RID uniform_set;
++
++			TrackBSurface *track_b = nullptr; // Prism RP: null unless the surface has valid Track B data.
+ 		};
+ 
+ 		uint32_t blend_shape_count = 0;
+@@ -690,6 +754,11 @@ public:
+ 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
+ 
+ 	void _update_dirty_multimeshes();
++	// Prism RP: render thread only, outside any draw or compute list.
++	void _track_b_upload_pending();
++	// Prism RP: the Track B renderer calls this when it's active, before any mesh loads. Without it nothing is
++	// uploaded, the editor keeps the data only to save it, and a build without the editor drops it on load.
++	void track_b_enable_uploads() { track_b_uploads.set(); }
+ 	void _multimesh_get_motion_vectors_offsets(RID p_multimesh, uint32_t &r_current_offset, uint32_t &r_prev_offset);
+ 	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
+ 	bool _multimesh_uses_motion_vectors(RID p_multimesh);
+diff --git a/servers/rendering/renderer_rd/storage_rd/utilities.cpp b/servers/rendering/renderer_rd/storage_rd/utilities.cpp
+index d6e37fe..3e81b7a 100644
+--- a/servers/rendering/renderer_rd/storage_rd/utilities.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/utilities.cpp
+@@ -253,6 +253,7 @@ void Utilities::update_dirty_resources() {
+ 	MaterialStorage::get_singleton()->_update_global_shader_uniforms(); //must do before materials, so it can queue them for update
+ 	MaterialStorage::get_singleton()->_update_queued_materials();
+ 	MeshStorage::get_singleton()->_update_dirty_multimeshes();
++	MeshStorage::get_singleton()->_track_b_upload_pending(); // Prism RP
+ 	MeshStorage::get_singleton()->_update_dirty_skeletons();
+ 	TextureStorage::get_singleton()->update_decal_atlas();
+ 	TextureStorage::get_singleton()->update_area_light_atlas();
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index d2b235f..ad04830 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -1991,6 +1991,10 @@ static RenderingServerTypes::SurfaceData _dict_to_surf(const Dictionary &p_dicti
+ 		sd.material = p_dictionary["material"];
+ 	}
+ 
++	if (p_dictionary.has("prism_track_b")) {
++		sd.track_b_data = p_dictionary["prism_track_b"];
++	}
++
+ 	return sd;
+ }
+ RID RenderingServer::_mesh_create_from_surfaces(const TypedArray<Dictionary> &p_surfaces, int p_blend_shape_count) {
+@@ -2047,6 +2051,10 @@ Dictionary RenderingServer::_mesh_get_surface(RID p_mesh, int p_idx) {
+ 		d["blend_shape_data"] = sd.blend_shape_data;
+ 	}
+ 
++	if (sd.track_b_data.size()) {
++		d["prism_track_b"] = sd.track_b_data;
++	}
++
+ 	if (sd.material.is_valid()) {
+ 		d["material"] = sd.material;
+ 	}
+diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
+index 8dab2c2..97ff795 100644
+--- a/servers/rendering/rendering_server_types.h
++++ b/servers/rendering/rendering_server_types.h
+@@ -108,7 +108,31 @@ struct SurfaceData {
+ 	Vector4 uv_scale;
+ 
+ 	RID material;
++
++	// Prism RP: Track B meshlets baked at import, laid out as TrackBDataHeader describes. Empty on every other surface.
++	Vector<uint8_t> track_b_data;
++};
++
++// Prism RP: the layout of SurfaceData::track_b_data, little-endian. This header, then these sections, tightly packed:
++// meshlets (MESHLET_STRIDE bytes each, Track B's GpuMeshlet, whose offsets index the next two sections), meshlet
++// vertices (one uint32 surface vertex index each), meshlet triangles (one uint32 each, local indices a | b << 8 | c << 16
++// in Godot's winding), positions (vertex_count float4s, w = 1) and vertex attributes (vertex_count GpuVertexAttributes:
++// normal, tangent, uv | uv2).
++struct TrackBDataHeader {
++	static constexpr uint32_t VERSION = 1;
++	static constexpr uint32_t MESHLET_STRIDE = 64;
++	static constexpr uint32_t POSITION_STRIDE = 16;
++	static constexpr uint32_t ATTRIBUTE_STRIDE = 48;
++	// The mesh shader's output limits.
++	static constexpr uint32_t MAX_MESHLET_VERTICES = 64;
++	static constexpr uint32_t MAX_MESHLET_TRIANGLES = 124;
++
++	uint32_t version = VERSION;
++	uint32_t meshlet_count = 0;
++	uint32_t meshlet_vertex_count = 0;
++	uint32_t meshlet_triangle_count = 0;
+ };
++static_assert(sizeof(TrackBDataHeader) == 16);
+ 
+ struct MeshInfo {
+ 	RID mesh;
