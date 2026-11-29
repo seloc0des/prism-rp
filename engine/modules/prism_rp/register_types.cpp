@@ -68,8 +68,11 @@ RendererSceneRenderRD *scene_renderer_factory() {
 	// The setting can't select force: any value but Auto means off.
 	TrackBMode mode = int(GLOBAL_GET(TRACK_B_SETTING)) == TRACK_B_AUTO ? TRACK_B_AUTO : TRACK_B_OFF;
 	String source = "setting";
+	String dump_path; // A debug mode for tests: see PrismSceneRenderer.
 	for (const String &argument : OS::get_singleton()->get_cmdline_user_args()) {
-		if (argument == "--prism-trackb=off") {
+		if (argument.begins_with("--prism-trackb-dump=")) {
+			dump_path = argument.trim_prefix("--prism-trackb-dump=");
+		} else if (argument == "--prism-trackb=off") {
 			mode = TRACK_B_OFF;
 			source = "command line";
 		} else if (argument == "--prism-trackb=auto") {
@@ -93,7 +96,7 @@ RendererSceneRenderRD *scene_renderer_factory() {
 	}
 	print_line(vformat("[Prism RP] Track B: %s (%s) | GPU path: %s | renderer: %s", TRACK_B_MODE_NAMES[mode], source, capabilities.gpu_path(), renderer));
 
-	return install ? memnew(PrismSceneRenderer(mode == TRACK_B_FORCE)) : nullptr;
+	return install ? memnew(PrismSceneRenderer(mode == TRACK_B_FORCE, dump_path)) : nullptr;
 }
 
 #ifdef TOOLS_ENABLED

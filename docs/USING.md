@@ -124,7 +124,8 @@ The custom editor also bakes Track B's meshlets into the meshes of the 3D scenes
 with the mesh. Skinned and blend-shape meshes are left out, and so is a file of several meshes imported as one
 ArrayMesh, because Godot merges those after the meshlets are built. Files imported before you switched to the custom
 editor get meshlets when they're next reimported. The data adds about 80 bytes per vertex to the imported files; a
-game drops it on load unless Track B is drawing, which for now takes the `--prism-trackb=force` switch. To leave a
+game drops it on load unless Track B is drawing, which for now takes the `--prism-trackb=force` switch. Track B
+can't draw yet, so with that switch the surfaces it owns are missing from the picture. To leave a
 file out, untick **Track B > Meshlets** in its import settings and reimport. Stock Godot ignores the data: the project
 still opens and runs there, but a mesh it saves loses the data until the custom editor imports it again.
 

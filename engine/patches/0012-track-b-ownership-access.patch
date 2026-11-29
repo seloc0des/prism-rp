@@ -1,0 +1,128 @@
+diff --git a/scene/resources/material.cpp b/scene/resources/material.cpp
+index bf56f49..0b7e48a 100644
+--- a/scene/resources/material.cpp
++++ b/scene/resources/material.cpp
+@@ -653,6 +653,40 @@ void BaseMaterial3D::finish_shaders() {
+ 	shader_names = nullptr;
+ }
+ 
++// Prism RP: Track B draws a material only when its shader does nothing Track B's material table can't hold. The
++// test lists what is allowed, so a feature BaseMaterial3D gains later leaves its materials to Forward+.
++uint32_t BaseMaterial3D::_get_track_b_features(const MaterialKey &p_key) {
++	using Features = RenderingServerTypes::TrackBMaterialFeatures;
++
++	const uint32_t allowed_features = (1 << FEATURE_EMISSION) | (1 << FEATURE_NORMAL_MAPPING) | (1 << FEATURE_AMBIENT_OCCLUSION);
++	const uint32_t allowed_flags = 1 << FLAG_USE_TEXTURE_REPEAT;
++	const bool expressible = (p_key.feature_mask & ~allowed_features) == 0 && (p_key.flags & ~allowed_flags) == 0 &&
++			(p_key.transparency == TRANSPARENCY_DISABLED || p_key.transparency == TRANSPARENCY_ALPHA_SCISSOR) &&
++			p_key.alpha_antialiasing_mode == ALPHA_ANTIALIASING_OFF &&
++			(p_key.shading_mode == SHADING_MODE_PER_PIXEL || p_key.shading_mode == SHADING_MODE_UNSHADED) &&
++			p_key.blend_mode == BLEND_MODE_MIX &&
++			(p_key.depth_draw_mode == DEPTH_DRAW_OPAQUE_ONLY || p_key.depth_draw_mode == DEPTH_DRAW_ALWAYS) &&
++			p_key.depth_test == DEPTH_TEST_DEFAULT &&
++			(p_key.cull_mode == CULL_BACK || p_key.cull_mode == CULL_DISABLED) &&
++			p_key.diffuse_mode == DIFFUSE_BURLEY && p_key.specular_mode == SPECULAR_SCHLICK_GGX &&
++			p_key.billboard_mode == BILLBOARD_DISABLED && !p_key.grow && !p_key.proximity_fade &&
++			p_key.distance_fade == DISTANCE_FADE_DISABLED && p_key.stencil_mode == STENCIL_MODE_DISABLED;
++
++	uint32_t features = expressible ? Features::EXPRESSIBLE : 0;
++	features |= p_key.transparency == TRANSPARENCY_ALPHA_SCISSOR ? Features::ALPHA_SCISSOR : 0;
++	features |= p_key.cull_mode == CULL_DISABLED ? Features::DOUBLE_SIDED : 0;
++	features |= p_key.shading_mode == SHADING_MODE_UNSHADED ? Features::UNSHADED : 0;
++	features |= p_key.orm ? Features::ORM : 0;
++	features |= (p_key.feature_mask & (1 << FEATURE_NORMAL_MAPPING)) ? Features::NORMAL_MAP : 0;
++	features |= (p_key.feature_mask & (1 << FEATURE_EMISSION)) ? Features::EMISSION : 0;
++	features |= p_key.emission_op == EMISSION_OP_MULTIPLY ? Features::EMISSION_MULTIPLY : 0;
++	features |= (p_key.feature_mask & (1 << FEATURE_AMBIENT_OCCLUSION)) ? Features::AMBIENT_OCCLUSION : 0;
++	features |= (p_key.flags & (1 << FLAG_USE_TEXTURE_REPEAT)) ? Features::TEXTURE_REPEAT : 0;
++	features |= uint32_t(p_key.roughness_channel) << Features::ROUGHNESS_CHANNEL_SHIFT;
++	features |= uint32_t(p_key.texture_filter) << Features::TEXTURE_FILTER_SHIFT;
++	return features;
++}
++
+ void BaseMaterial3D::_update_shader() {
+ 	if (!_is_initialized()) {
+ 		_mark_ready();
+@@ -677,6 +711,7 @@ void BaseMaterial3D::_update_shader() {
+ 		}
+ 
+ 		current_key = mk;
++		_material_set_param(SNAME(RenderingServerTypes::TrackBMaterialFeatures::PARAM), _get_track_b_features(mk)); // Prism RP
+ 
+ 		v = shader_map.getptr(mk);
+ 		if (v) {
+diff --git a/scene/resources/material.h b/scene/resources/material.h
+index 2397824..d8a30de 100644
+--- a/scene/resources/material.h
++++ b/scene/resources/material.h
+@@ -461,6 +461,8 @@ private:
+ 		return mk;
+ 	}
+ 
++	static uint32_t _get_track_b_features(const MaterialKey &p_key); // Prism RP
++
+ 	struct ShaderNames {
+ 		StringName albedo;
+ 		StringName specular;
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+index dc6a855..c300983 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+@@ -761,6 +761,24 @@ public:
+ 	// Prism RP: the Track B renderer calls this when it's active, before any mesh loads. Without it nothing is
+ 	// uploaded, the editor keeps the data only to save it, and a build without the editor drops it on load.
+ 	void track_b_enable_uploads() { track_b_uploads.set(); }
++
++	// Prism RP: where a surface's Track B data sits in the scene-wide buffers, for Track B's renderer on the render
++	// thread. p_surface is what mesh_get_surface() returns. False unless the data has been uploaded.
++	struct TrackBSurfaceRanges {
++		uint32_t meshlet_offset = 0; // In GpuMeshlets.
++		uint32_t meshlet_count = 0;
++		uint32_t vertex_offset = 0; // In vertices; added to the surface's meshlet vertex indices.
++	};
++	_FORCE_INLINE_ bool track_b_surface_get_ranges(void *p_surface, TrackBSurfaceRanges &r_ranges) const {
++		const TrackBSurface *track_b = static_cast<const Mesh::Surface *>(p_surface)->track_b;
++		if (track_b == nullptr || !track_b->resident) {
++			return false;
++		}
++		r_ranges.meshlet_offset = track_b->ranges[TRACK_B_POOL_MESHLETS].offset;
++		r_ranges.meshlet_count = track_b->header.meshlet_count;
++		r_ranges.vertex_offset = track_b->ranges[TRACK_B_POOL_VERTICES].offset;
++		return true;
++	}
+ 	void _multimesh_get_motion_vectors_offsets(RID p_multimesh, uint32_t &r_current_offset, uint32_t &r_prev_offset);
+ 	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
+ 	bool _multimesh_uses_motion_vectors(RID p_multimesh);
+diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
+index 97ff795..a1b8570 100644
+--- a/servers/rendering/rendering_server_types.h
++++ b/servers/rendering/rendering_server_types.h
+@@ -134,6 +134,28 @@ struct TrackBDataHeader {
+ };
+ static_assert(sizeof(TrackBDataHeader) == 16);
+ 
++// Prism RP: what a BaseMaterial3D's shader does, as far as Track B is concerned. The material keeps these bits in its
++// integer parameter PARAM, which no shader declares, and Track B's renderer reads them from material storage. A
++// material without the parameter, a ShaderMaterial for one, is never drawn by Track B.
++struct TrackBMaterialFeatures {
++	static constexpr const char *PARAM = "_prism_track_b";
++
++	static constexpr uint32_t EXPRESSIBLE = 1 << 0; // The shader uses nothing but what the bits below describe.
++	static constexpr uint32_t ALPHA_SCISSOR = 1 << 1;
++	static constexpr uint32_t DOUBLE_SIDED = 1 << 2;
++	static constexpr uint32_t UNSHADED = 1 << 3;
++	static constexpr uint32_t ORM = 1 << 4; // An ORMMaterial3D.
++	static constexpr uint32_t NORMAL_MAP = 1 << 5;
++	static constexpr uint32_t EMISSION = 1 << 6;
++	static constexpr uint32_t EMISSION_MULTIPLY = 1 << 7; // Otherwise the emission texture adds to the emission colour.
++	static constexpr uint32_t AMBIENT_OCCLUSION = 1 << 8;
++	static constexpr uint32_t TEXTURE_REPEAT = 1 << 9;
++	// Three-bit fields holding a BaseMaterial3D::TextureChannel and a BaseMaterial3D::TextureFilter.
++	static constexpr uint32_t ROUGHNESS_CHANNEL_SHIFT = 10;
++	static constexpr uint32_t TEXTURE_FILTER_SHIFT = 13;
++	static constexpr uint32_t FIELD_MASK = 0x7;
++};
++
+ struct MeshInfo {
+ 	RID mesh;
+ 	String path;
