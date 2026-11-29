@@ -1,0 +1,187 @@
+diff --git a/doc/classes/RenderingServer.xml b/doc/classes/RenderingServer.xml
+index 5f8cb39c..3391301e 100644
+--- a/doc/classes/RenderingServer.xml
++++ b/doc/classes/RenderingServer.xml
+@@ -1973,6 +1973,25 @@
+ 				Sets the visibility range values for the given geometry instance. Equivalent to [member GeometryInstance3D.visibility_range_begin] and related properties.
+ 			</description>
+ 		</method>
++		<method name="instance_get_deformed_surface_buffer" qualifiers="const">
++			<return type="RID" />
++			<param index="0" name="instance" type="RID" />
++			<param index="1" name="surface" type="int" />
++			<description>
++				Returns the [RenderingDevice] storage buffer that Godot's skinning and blend-shape pass last wrote the [param surface] of the mesh drawn by [param instance] into, in the mesh's own vertex buffer layout: every vertex position first (three floats each), then each vertex's octahedral normal and tangent. Returns an invalid [RID] when Godot doesn't deform that surface for this instance (no skeleton attached and no blend shapes), on renderers that don't use [RenderingDevice], and until the pass has run once.
++				With motion vectors in use, Godot alternates between two buffers, so ask again each frame. The pass runs only for instances that are drawn, in a camera or a shadow, so read the buffer during the frame's draw, from a [CompositorEffect] or [method call_on_render_thread].
++				[b]Note:[/b] Only callable on the rendering thread. Prism RP addition.
++			</description>
++		</method>
++		<method name="instance_get_deformed_surface_version" qualifiers="const">
++			<return type="int" />
++			<param index="0" name="instance" type="RID" />
++			<param index="1" name="surface" type="int" />
++			<description>
++				Returns the frame in which Godot last wrote the buffer [method instance_get_deformed_surface_buffer] returns, or [code]0[/code] if it never has. It changes when the pose or the blend shape weights changed and the instance was drawn.
++				[b]Note:[/b] Only callable on the rendering thread. Prism RP addition.
++			</description>
++		</method>
+ 		<method name="instance_set_base">
+ 			<return type="void" />
+ 			<param index="0" name="instance" type="RID" />
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+index bda51bd8..7f3a7821 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+@@ -1412,6 +1412,24 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
+ 	mi->canvas_item_transform_2d = p_transform;
+ }
+ 
++// Prism RP: the buffer update_mesh_instances() last skinned the surface into (one of two with motion vectors), once it
++// has written it, and the frame it did. A surface out of range, as one removed from the mesh, was never written.
++RID MeshStorage::mesh_instance_get_deformed_surface_buffer(RID p_mesh_instance, int p_surface) const {
++	const MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
++	ERR_FAIL_NULL_V(mi, RID());
++	if (p_surface < 0 || p_surface >= (int)mi->surfaces.size() || mi->surfaces[p_surface].last_change == 0) {
++		return RID();
++	}
++	const MeshInstance::Surface &surface = mi->surfaces[p_surface];
++	return surface.vertex_buffer[surface.current_buffer];
++}
++
++uint64_t MeshStorage::mesh_instance_get_deformed_surface_version(RID p_mesh_instance, int p_surface) const {
++	const MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
++	ERR_FAIL_NULL_V(mi, 0);
++	return p_surface >= 0 && p_surface < (int)mi->surfaces.size() ? mi->surfaces[p_surface].last_change : 0;
++}
++
+ void MeshStorage::update_mesh_instances() {
+ 	while (dirty_mesh_instance_weights.first()) {
+ 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+index 0f5d9134..dc6a8552 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+@@ -713,6 +713,8 @@ public:
+ 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) override;
+ 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
+ 	virtual void update_mesh_instances() override;
++	virtual RID mesh_instance_get_deformed_surface_buffer(RID p_mesh_instance, int p_surface) const override; // Prism RP
++	virtual uint64_t mesh_instance_get_deformed_surface_version(RID p_mesh_instance, int p_surface) const override;
+ 
+ 	/* MULTIMESH API */
+ 
+diff --git a/servers/rendering/renderer_scene_cull.cpp b/servers/rendering/renderer_scene_cull.cpp
+index 26a78790..432ac323 100644
+--- a/servers/rendering/renderer_scene_cull.cpp
++++ b/servers/rendering/renderer_scene_cull.cpp
+@@ -1168,6 +1168,19 @@ void RendererSceneCull::instance_set_ignore_culling(RID p_instance, bool p_enabl
+ 	}
+ }
+ 
++// Prism RP: an instance whose mesh Godot draws as is has no mesh instance, and so nothing deformed.
++RID RendererSceneCull::instance_get_deformed_surface_buffer(RID p_instance, int p_surface) const {
++	const Instance *instance = instance_owner.get_or_null(p_instance);
++	ERR_FAIL_NULL_V(instance, RID());
++	return instance->mesh_instance.is_valid() ? RSG::mesh_storage->mesh_instance_get_deformed_surface_buffer(instance->mesh_instance, p_surface) : RID();
++}
++
++uint64_t RendererSceneCull::instance_get_deformed_surface_version(RID p_instance, int p_surface) const {
++	const Instance *instance = instance_owner.get_or_null(p_instance);
++	ERR_FAIL_NULL_V(instance, 0);
++	return instance->mesh_instance.is_valid() ? RSG::mesh_storage->mesh_instance_get_deformed_surface_version(instance->mesh_instance, p_surface) : 0;
++}
++
+ Vector<ObjectID> RendererSceneCull::instances_cull_aabb(const AABB &p_aabb, RID p_scenario) const {
+ 	Vector<ObjectID> instances;
+ 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+diff --git a/servers/rendering/renderer_scene_cull.h b/servers/rendering/renderer_scene_cull.h
+index 6d927988..ba5d8d58 100644
+--- a/servers/rendering/renderer_scene_cull.h
++++ b/servers/rendering/renderer_scene_cull.h
+@@ -1047,6 +1047,9 @@ public:
+ 
+ 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled);
+ 
++	virtual RID instance_get_deformed_surface_buffer(RID p_instance, int p_surface) const; // Prism RP
++	virtual uint64_t instance_get_deformed_surface_version(RID p_instance, int p_surface) const;
++
+ 	bool _update_instance_visibility_depth(Instance *p_instance);
+ 	void _update_instance_visibility_dependencies(Instance *p_instance) const;
+ 
+diff --git a/servers/rendering/rendering_method.h b/servers/rendering/rendering_method.h
+index c06adc8b..ac77c284 100644
+--- a/servers/rendering/rendering_method.h
++++ b/servers/rendering/rendering_method.h
+@@ -103,6 +103,9 @@ public:
+ 
+ 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled) = 0;
+ 
++	virtual RID instance_get_deformed_surface_buffer(RID p_instance, int p_surface) const = 0; // Prism RP
++	virtual uint64_t instance_get_deformed_surface_version(RID p_instance, int p_surface) const = 0;
++
+ 	// don't use these in a game!
+ 	virtual Vector<ObjectID> instances_cull_aabb(const AABB &p_aabb, RID p_scenario = RID()) const = 0;
+ 	virtual Vector<ObjectID> instances_cull_ray(const Vector3 &p_from, const Vector3 &p_to, RID p_scenario = RID()) const = 0;
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index ad04830a..a6566c57 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -3235,6 +3235,8 @@ void RenderingServer::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("instance_set_custom_aabb", "instance", "aabb"), &RenderingServer::instance_set_custom_aabb);
+ 
+ 	ClassDB::bind_method(D_METHOD("instance_attach_skeleton", "instance", "skeleton"), &RenderingServer::instance_attach_skeleton);
++	ClassDB::bind_method(D_METHOD("instance_get_deformed_surface_buffer", "instance", "surface"), &RenderingServer::instance_get_deformed_surface_buffer);
++	ClassDB::bind_method(D_METHOD("instance_get_deformed_surface_version", "instance", "surface"), &RenderingServer::instance_get_deformed_surface_version);
+ 	ClassDB::bind_method(D_METHOD("instance_set_extra_visibility_margin", "instance", "margin"), &RenderingServer::instance_set_extra_visibility_margin);
+ 	ClassDB::bind_method(D_METHOD("instance_set_visibility_parent", "instance", "parent"), &RenderingServer::instance_set_visibility_parent);
+ 	ClassDB::bind_method(D_METHOD("instance_set_ignore_culling", "instance", "enabled"), &RenderingServer::instance_set_ignore_culling);
+diff --git a/servers/rendering/rendering_server.h b/servers/rendering/rendering_server.h
+index 4a5f852b..4ca835dd 100644
+--- a/servers/rendering/rendering_server.h
++++ b/servers/rendering/rendering_server.h
+@@ -746,6 +746,10 @@ public:
+ 
+ 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled) = 0;
+ 
++	// Prism RP: what Godot's skinning and blend-shape pass last wrote for one surface of a mesh instance.
++	virtual RID instance_get_deformed_surface_buffer(RID p_instance, int p_surface) const = 0;
++	virtual uint64_t instance_get_deformed_surface_version(RID p_instance, int p_surface) const = 0;
++
+ 	// Don't use these in a game!
+ 	virtual Vector<ObjectID> instances_cull_aabb(const AABB &p_aabb, RID p_scenario = RID()) const = 0;
+ 	virtual Vector<ObjectID> instances_cull_ray(const Vector3 &p_from, const Vector3 &p_to, RID p_scenario = RID()) const = 0;
+diff --git a/servers/rendering/rendering_server_default.h b/servers/rendering/rendering_server_default.h
+index 30d52d8e..50b62edd 100644
+--- a/servers/rendering/rendering_server_default.h
++++ b/servers/rendering/rendering_server_default.h
+@@ -955,6 +955,16 @@ public:
+ 
+ 	FUNC2(instance_set_ignore_culling, RID, bool)
+ 
++	// Prism RP: called during a frame's draw, so it never flushes the commands queued for the next frame.
++	virtual RID instance_get_deformed_surface_buffer(RID p_instance, int p_surface) const override {
++		ERR_FAIL_COND_V_MSG(Thread::get_caller_id() != server_thread, RID(), "Call instance_get_deformed_surface_buffer() on the rendering thread.");
++		return RSG::scene->instance_get_deformed_surface_buffer(p_instance, p_surface);
++	}
++	virtual uint64_t instance_get_deformed_surface_version(RID p_instance, int p_surface) const override {
++		ERR_FAIL_COND_V_MSG(Thread::get_caller_id() != server_thread, 0, "Call instance_get_deformed_surface_version() on the rendering thread.");
++		return RSG::scene->instance_get_deformed_surface_version(p_instance, p_surface);
++	}
++
+ 	// don't use these in a game!
+ 	FUNC2RC(Vector<ObjectID>, instances_cull_aabb, const AABB &, RID)
+ 	FUNC3RC(Vector<ObjectID>, instances_cull_ray, const Vector3 &, const Vector3 &, RID)
+diff --git a/servers/rendering/storage/mesh_storage.h b/servers/rendering/storage/mesh_storage.h
+index bbbaebd6..258ed662 100644
+--- a/servers/rendering/storage/mesh_storage.h
++++ b/servers/rendering/storage/mesh_storage.h
+@@ -94,6 +94,9 @@ public:
+ 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) = 0;
+ 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) = 0;
+ 	virtual void update_mesh_instances() = 0;
++	// Prism RP: overridden where the deformed vertices are a RenderingDevice buffer.
++	virtual RID mesh_instance_get_deformed_surface_buffer(RID p_mesh_instance, int p_surface) const { return RID(); }
++	virtual uint64_t mesh_instance_get_deformed_surface_version(RID p_mesh_instance, int p_surface) const { return 0; }
+ 
+ 	/* MULTIMESH API */
+ 	struct MultiMeshInterpolator {
