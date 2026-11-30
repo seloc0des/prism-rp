@@ -988,13 +988,23 @@ State on 2026-11-20:
   the `--prism-trackb-dump=<dir>` debug mode. After Forward+'s depth pre-pass, `PrismTrackBRaster` culls every owned
   meshlet against last frame's Hi-Z pyramid, draws the survivors with mesh shaders into a visibility buffer and
   Forward+'s own depth, rebuilds the pyramid, culls what it held back against this frame's, draws those, and rebuilds
-  it again for the next frame. Nothing shades the result yet, so with force the owned surfaces are holes in the
-  picture; `--prism-trackb-view=instances` or `meshlets` paints them by instance or meshlet.
+  it again for the next frame. `PrismTrackBShade` then sorts the drawn pixels into 8x8 tiles by material and writes
+  Forward+'s normal_roughness for them, in Godot's own encoding, so SSAO, SSIL, SSR and Lumina see the surfaces.
+  After the opaque pass it writes their colour and velocity. The colour is a placeholder until Gate 4's lighting: the
+  first directional light through Godot's Burley and Schlick-GGX terms without shadows, a flat ambient, emission,
+  and Forward+'s fog and volumetric fog (not aerial perspective). `--prism-trackb-view=instances` or `meshlets` paints
+  the owned surfaces by instance or meshlet instead. Track B leaves a view to Forward+ when its buffers can't be
+  written from compute shaders, and under FSR2 or MetalFX, which take velocity only from what moved.
   `tests/engine/run_track_b_raster.sh` checks the visibility buffer pixel by pixel against Forward+ drawing the same
   scene, the depth against Forward+'s for the same surfaces, that a sphere behind a wall gets no meshlet drawn, and
-  both debug views.
+  both debug views. `tests/engine/run_track_b_shade.sh` checks normal_roughness and velocity against Forward+'s for
+  a lit, fogged scene with TAA, a normal map, a roughness texture, a turning mirrored instance and a mirrored
+  two-sided one, and that every covered pixel is resolved and shaded exactly once. On lavapipe the normals agree
+  within 0.03 degrees at the 99th percentile and 3.7 at worst, on a silhouette, the roughness to a byte on all but 4
+  of 4,931 pixels, and the velocity within a thousandth of a pixel; the check's limits are looser.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
-  patch, for the material shading dispatch and for the benchmark scenes.
+  patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
+  forced on.
 - Releases: pushing a tag `engine-v...` runs `.github/workflows/engine-release.yml`, which builds the editor and the
   templates from scratch (no SCons cache) and attaches `prism-godot-<release>-linux-editor.tar.gz` and
   `prism-godot-<release>-templates.tpz`. `docs/USING.md` section 4 tells users how to install them. No release has

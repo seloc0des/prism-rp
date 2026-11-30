@@ -12,6 +12,8 @@ GODOT="${1:?usage: run_vulkan_qa.sh <godot-binary>}"
 export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:-VK_LAYER_KHRONOS_validation}"
 # Extra rig arguments for every run, e.g. QA_RIG_ARGS="--prism-trackb=auto".
 read -ra EXTRA_RIG_ARGS <<< "${QA_RIG_ARGS:-}"
+# Extra rig arguments for the Prism RP run only, so the baseline stays stock, e.g. QA_EFFECT_ARGS="--prism-trackb=force".
+read -ra EFFECT_RIG_ARGS <<< "${QA_EFFECT_ARGS:-}"
 SCENES="01_cornell_box 02_foliage_overdraw 03_thin_geometry_aliasing 04_dynamic_sponza 05_volumetrics_wboit"
 
 # CI has Xvfb; a developer machine without it gets real windows.
@@ -37,7 +39,7 @@ run_scenes() {  # $1 = log file, remaining = rig user args
 # Baseline first: same scenes with every Prism RP effect off. Anything it reports comes
 # from Godot, Mesa or the validation layers themselves, not from this repository.
 run_scenes godot_baseline.log --prism-chronos=off --prism-lumina=off
-run_scenes godot_vulkan_qa.log
+run_scenes godot_vulkan_qa.log "${EFFECT_RIG_ARGS[@]}"
 
 # Godot silently falls back to OpenGL when Vulkan fails; that must not pass as a Vulkan run.
 if grep -q "switching to OpenGL" godot_vulkan_qa.log || ! grep -q "Forward+ - Using Device" godot_vulkan_qa.log; then

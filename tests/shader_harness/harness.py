@@ -48,6 +48,14 @@ FORMATS = {
 }
 
 
+def source_with_includes(path: Path) -> str:
+    """A shader's text with the text of every file it #includes from the shared include directory."""
+    text = path.read_text()
+    for name in re.findall(r'#include "([^"]+)"', text):
+        text += source_with_includes(INCLUDE_DIR / name)
+    return text
+
+
 def toolchain_available() -> bool:
     return shutil.which("glslangValidator") is not None and shutil.which("g++") is not None and (
         Path("/usr/include/vulkan/vulkan.h").exists() and Path("/usr/include/nlohmann/json.hpp").exists()
@@ -85,6 +93,7 @@ class Img:
     mips: int = 1
     layers: int = 1
     array: bool | None = None        # 2D-array view; defaults to layers > 1
+    volume: bool = False             # a 3D image (one mip) whose depth is layers
 
     def __post_init__(self):
         if self.data is not None:
@@ -182,7 +191,8 @@ class Harness:
                 job["acceleration_structures"][name] = {"instances": specs}
         for name, img in images.items():
             spec = {"format": img.format, "width": img.width, "height": img.height, "mips": img.mips,
-                    "layers": img.layers, "array": img.layers > 1 if img.array is None else img.array, "data": None}
+                    "layers": img.layers, "array": img.layers > 1 if img.array is None else img.array,
+                    "volume": img.volume, "data": None}
             if img.data is not None:
                 path = work / f"{name}.in"
                 path.write_bytes(img.to_bytes())
@@ -197,7 +207,7 @@ class Harness:
             job["buffers"][name] = spec
         for d in dispatches:
             binds = []
-            has_texture_array = "u_textures[" in (SHADER_ROOT / d.shader).read_text()
+            has_texture_array = "u_textures[" in source_with_includes(SHADER_ROOT / d.shader)
             for key, entry in sorted(d.bindings.items(), key=lambda kv: kv[0] if isinstance(kv[0], tuple) else (0, kv[0])):
                 set_index, b = key if isinstance(key, tuple) else (0, key)
                 target, kind = entry[0], entry[1]

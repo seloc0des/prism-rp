@@ -26,10 +26,13 @@ public:
 	static constexpr uint32_t INSTANCE_FLAG_VISIBLE = 1 << 0;
 	static constexpr uint32_t INSTANCE_FLAG_TWO_SIDED = 1 << 1;
 	static constexpr uint32_t INSTANCE_FLAG_ALPHA_TEST = 1 << 2;
+	static constexpr uint32_t INSTANCE_FLAG_DYNAMIC = 1 << 4;
 
 	void clear();
-	// p_mesh_surface is what MeshStorage::mesh_get_surface() returns. False leaves the surface to Forward+.
-	bool add_surface(RID p_mesh, uint32_t p_surface_index, void *p_mesh_surface, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform);
+	// p_mesh_surface is what MeshStorage::mesh_get_surface() returns. p_dynamic is Forward+'s INSTANCE_DATA_FLAGS_DYNAMIC
+	// for the instance, which its normal_roughness encoding carries. False leaves the surface to Forward+.
+	bool add_surface(RID p_mesh, uint32_t p_surface_index, void *p_mesh_surface, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform,
+			bool p_dynamic);
 
 	const LocalVector<GpuInstance> &get_instances() const { return instances; }
 	const PrismTrackBMaterials &get_materials() const { return materials; }

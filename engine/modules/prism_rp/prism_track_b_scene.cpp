@@ -25,7 +25,7 @@ void PrismTrackBScene::clear() {
 	materials.clear();
 }
 
-bool PrismTrackBScene::add_surface(RID p_mesh, uint32_t p_surface_index, void *p_mesh_surface, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform) {
+bool PrismTrackBScene::add_surface(RID p_mesh, uint32_t p_surface_index, void *p_mesh_surface, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, bool p_dynamic) {
 	RendererRD::MeshStorage::TrackBSurfaceRanges ranges;
 	if (!RendererRD::MeshStorage::get_singleton()->track_b_surface_get_ranges(p_mesh_surface, ranges) || ranges.meshlet_count == 0) {
 		return false;
@@ -47,6 +47,7 @@ bool PrismTrackBScene::add_surface(RID p_mesh, uint32_t p_surface_index, void *p
 	instance.flags = INSTANCE_FLAG_VISIBLE;
 	instance.flags |= (material_flags & PrismTrackBMaterials::FLAG_DOUBLE_SIDED) ? INSTANCE_FLAG_TWO_SIDED : 0;
 	instance.flags |= (material_flags & PrismTrackBMaterials::FLAG_ALPHA_TEST) ? INSTANCE_FLAG_ALPHA_TEST : 0;
+	instance.flags |= p_dynamic ? INSTANCE_FLAG_DYNAMIC : 0;
 
 	instances.push_back(instance);
 	sources.push_back({ p_mesh, p_surface_index, p_material });

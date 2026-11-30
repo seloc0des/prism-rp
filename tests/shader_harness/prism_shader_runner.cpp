@@ -7,7 +7,7 @@
 //
 // {
 //   "images":     { "<name>": { "format": "rgba16f", "width": 64, "height": 32, "mips": 1, "layers": 1,
-//                               "array": false, "data": "in.bin" | null } },
+//                               "array": false, "volume": false, "data": "in.bin" | null } },
 //   "buffers":    { "<name>": { "size": 256, "data": "in.bin" | null } },
 //   "dispatches": [ { "spv": "x.spv", "push_constants": "<hex>", "groups": [x, y, z],
 //                     "indirect": { "buffer": "<name>", "offset": 0 },          (optional, replaces groups)
@@ -29,6 +29,7 @@
 //       texture (sampled image, all mips; "images" and "array_size" as above) | sampler (the linear one) |
 //       acceleration_structure (a TLAS over one BLAS per instance, as LuminaSceneMirror builds them).
 // A binding's "set" defaults to 0.
+// "volume" makes a 3D image whose depth is "layers" (one mip, a 3D view); its data is slice-major like layers.
 // Image data and readback hold every mip, mip-major then layer-major; image input may also be just
 // mip 0 (the other mips start at zero). Missing data means zero-filled. Images stay in
 // VK_IMAGE_LAYOUT_GENERAL for their whole life, so one image can be sampled in one dispatch and
@@ -159,6 +160,8 @@ struct Image {
     FormatInfo info{};
     uint32_t width = 0, height = 0, mips = 1, layers = 1;
     bool array = false;
+    bool volume = false;  // 3D: layers is the depth
+    uint32_t array_layers() const { return volume ? 1u : layers; }
     Buffer staging;   // host-visible, used for upload and readback
 
     uint32_t mip_width(uint32_t m) const { return std::max(1u, width >> m); }
@@ -177,8 +180,8 @@ struct Image {
         for (uint32_t m = 0; m < mips; ++m) {
             VkBufferImageCopy r{};
             r.bufferOffset = offset;
-            r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, 0, layers };
-            r.imageExtent = { mip_width(m), mip_height(m), 1 };
+            r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, 0, array_layers() };
+            r.imageExtent = { mip_width(m), mip_height(m), volume ? layers : 1u };
             out.push_back(r);
             offset += mip_bytes(m);
         }
@@ -376,9 +379,9 @@ void init_context(Context &ctx, bool want_ray_query) {
 VkImageView make_view(const Context &ctx, const Image &img, uint32_t base_mip, uint32_t mip_count) {
     VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     vci.image = img.image;
-    vci.viewType = img.array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vci.viewType = img.volume ? VK_IMAGE_VIEW_TYPE_3D : img.array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vci.format = img.info.format;
-    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, base_mip, mip_count, 0, img.layers };
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, base_mip, mip_count, 0, img.array_layers() };
     VkImageView view;
     VK_CHECK(vkCreateImageView(ctx.device, &vci, nullptr, &view));
     return view;
@@ -391,14 +394,18 @@ Image make_image(const Context &ctx, const json &spec) {
     img.height = spec.at("height");
     img.mips = spec.value("mips", 1u);
     img.layers = spec.value("layers", 1u);
-    img.array = spec.value("array", img.layers > 1);
+    img.volume = spec.value("volume", false);
+    img.array = !img.volume && spec.value("array", img.layers > 1);
+    if (img.volume && img.mips != 1) {
+        throw std::runtime_error("a volume image has one mip");
+    }
 
     VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.imageType = img.volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ci.format = img.info.format;
-    ci.extent = { img.width, img.height, 1 };
+    ci.extent = { img.width, img.height, img.volume ? img.layers : 1u };
     ci.mipLevels = img.mips;
-    ci.arrayLayers = img.layers;
+    ci.arrayLayers = img.array_layers();
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -621,7 +628,7 @@ int run(const json &job) {
         ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.image = img.image;
-        ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, img.mips, 0, img.layers };
+        ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, img.mips, 0, img.array_layers() };
         ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
 

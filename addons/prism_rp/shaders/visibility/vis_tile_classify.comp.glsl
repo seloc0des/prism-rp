@@ -10,7 +10,7 @@
 // deduplicates active material bins in shared memory, and appends compact
 // (tile_coord, material_bin) work items into MaterialWorkBuffer.
 //
-// The shade pass runs (PRISM_SHADE_DISPATCH_WIDTH, rows, 1) workgroups through
+// The resolve and shade passes run (PRISM_SHADE_DISPATCH_WIDTH, rows, 1) workgroups through
 // vkCmdDispatchIndirect on ShadeDispatch; this pass grows `rows` as work items arrive.
 // Host, each frame: ShadeDispatch = {PRISM_SHADE_DISPATCH_WIDTH, 0, 1, 0}.
 // ============================================================================
@@ -34,6 +34,10 @@ layout(set = 0, binding = 3, std430) writeonly buffer MaterialWorkBuffer {
 
 layout(set = 0, binding = 4, std430) buffer ShadeDispatchBuffer {
     ShadeDispatch b_dispatch;
+};
+
+layout(set = 0, binding = 5, std430) buffer ShadeCounterBuffer {
+    uint b_counters[];
 };
 
 // 256-bit material presence bitmask for this 8x8 tile (8 x 32-bit words)
@@ -61,6 +65,9 @@ void main() {
             uint mat_id = b_instances[payload.x].material_id;
             uint bin    = min(mat_id, PRISM_MAX_TILE_MATERIALS - 1u);
             atomicOr(s_material_mask[bin >> 5u], 1u << (bin & 31u));
+            if ((u_shade.flags.x & PRISM_SHADE_FLAG_COUNT) != 0u) {
+                atomicAdd(b_counters[PRISM_SHADE_COUNTER_COVERED], 1u);
+            }
         }
     }
     barrier();

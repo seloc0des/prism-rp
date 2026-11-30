@@ -329,21 +329,22 @@ def test_cull_phase1_queues_everything_hidden(gpu):
 
 # --------------------------------------------------------------------------- tile classification
 
-def classify(gpu, vis, instances_materials, max_items):
+def classify(gpu, vis, instances_materials, max_items, count=False):
     h, w = vis.shape[:2]
     inst = b"".join(tb.gpu_instance(np.eye(4), 0, 1, 0, m, tb.FLAG_VISIBLE) for m in instances_materials)
-    ubo = tb.shade_ubo(VIEW_PROJ, VIEW_PROJ, EYE, (0, 1, 0), 1.0, (1, 1, 1), 0.0, w, h, max_items)
+    ubo = tb.shade_ubo(VIEW_PROJ, VIEW, w, h, max_items, flags=tb.SHADE_COUNT if count else 0)
     out = gpu.run(
         images={"vis": Img("rg32ui", data=vis)},
         buffers={"ubo": Buf(data=ubo), "instances": Buf(data=inst), "items": Buf(size=8 * max_items),
-                 "dispatch": Buf(data=tb.u32s(256, 0, 1, 0))},
+                 "dispatch": Buf(data=tb.u32s(256, 0, 1, 0)), "counters": Buf(size=16)},
         dispatches=[Dispatch("visibility/vis_tile_classify.comp.glsl", {
             0: ("ubo", "uniform_buffer"), 1: ("vis", "sampled_nearest"), 2: ("instances", "storage_buffer"),
-            3: ("items", "storage_buffer"), 4: ("dispatch", "storage_buffer")}, groups=groups_for(w, h))],
-        outputs=["items", "dispatch"])
+            3: ("items", "storage_buffer"), 4: ("dispatch", "storage_buffer"), 5: ("counters", "storage_buffer")},
+            groups=groups_for(w, h))],
+        outputs=["items", "dispatch", "counters"])
     dispatch = struct.unpack("<4I", out["dispatch"])
     items = [struct.unpack_from("<2I", out["items"], 8 * i) for i in range(min(dispatch[3], max_items))]
-    return dispatch, items
+    return dispatch, items, struct.unpack("<4I", out["counters"])
 
 
 def test_classify_bins_materials_and_sizes_the_2d_dispatch(gpu):
@@ -354,19 +355,27 @@ def test_classify_bins_materials_and_sizes_the_2d_dispatch(gpu):
     vis[1, 10] = tb.payload(3, 0, 1)    # material 255 -> same bin
     vis[9, 17] = tb.payload(1, 0, 2)
     materials = [0, 3, 300, 255]
-    dispatch, items = classify(gpu, vis, materials, max_items=64)
+    dispatch, items, counters = classify(gpu, vis, materials, max_items=64)
     tiles = {}
     for packed, bin_ in items:
         tiles.setdefault((packed & 0xFFFF, packed >> 16), set()).add(bin_)
     assert tiles == {(0, 0): {0, 3}, (1, 0): {255}, (2, 1): {3}}
     assert dispatch == (256, 1, 1, 4)
+    assert counters == (0, 0, 0, 0)                                  # counting is off
 
-    dispatch, items = classify(gpu, vis, materials, max_items=2)   # more work than room
+    dispatch, items, _ = classify(gpu, vis, materials, max_items=2)  # more work than room
     assert dispatch == (256, 1, 1, 4)                               # count is honest, rows cover what's stored
     assert len(items) == 2
 
 
-# --------------------------------------------------------------------------- material shading
+def test_classify_counts_covered_pixels_when_asked(gpu):
+    vis = np.full((12, 20, 2), tb.EMPTY, dtype=np.uint64)
+    vis[3:7, 2:15] = tb.payload(0, 0, 0)
+    _, _, counters = classify(gpu, vis, [0], max_items=64, count=True)
+    assert counters[tb.COUNTER_COVERED] == 4 * 13
+
+
+# --------------------------------------------------------------------------- normal_roughness resolve and shading
 
 def quad(x0, x1, y0, y1, z, clockwise=True, normal=(0, 0, 1)):
     """Quad facing +Z; clockwise = Godot front face as seen from +Z. UV (0,0) at top-left."""
@@ -376,18 +385,19 @@ def quad(x0, x1, y0, y1, z, clockwise=True, normal=(0, 0, 1)):
     return pos, uvs, tris, normal
 
 
-def test_shade_materials_end_to_end(gpu):
-    w = h = 32
-    proj = tb.godot_projection(70.0, 1.0, 0.1, 50.0)
-    view = tb.look_at_view((0, 0, 3), (0, 0, 0))
-    view_proj = proj @ view
-    quads = [quad(-1.8, -0.7, -0.5, 0.5, 0.0),                                       # 0: unshaded, checker texture
-             quad(-0.5, 0.5, -0.5, 0.5, 0.0),                                        # 1: shaded, front face
-             quad(0.7, 1.8, -0.5, 0.5, 0.0, clockwise=False, normal=(0, 0, -1))]     # 2: back face, double-sided
-    materials = [tb.gpu_material(tex=(0, tb.INVALID_TEX, tb.INVALID_TEX, tb.INVALID_TEX), flags=4),
-                 tb.gpu_material(base_color=(0.5, 0.5, 0.5, 1)),
-                 tb.gpu_material(base_color=(0.5, 0.5, 0.5, 1), flags=1)]
+def jitter_matrix(x, y):
+    """Projection::add_jitter_offset on an identity correction, applied after the projection."""
+    m = np.eye(4)
+    m[0, 3], m[1, 3] = x, y
+    return m
 
+
+def quad_scene(quads, materials, view_proj, w, h, flags=None, prev_worlds=None):
+    """Instance qi draws quad qi (one meshlet of two triangles) with material qi, at the identity transform. The
+    visibility buffer is rasterized in numpy (pixel centres inside a triangle's projection); `pixels` maps each covered
+    pixel to (quad, its world point, its UV)."""
+    flags = flags or [tb.FLAG_VISIBLE] * len(quads)
+    prev_worlds = prev_worlds or [None] * len(quads)
     positions, attrs, meshlet_verts, tris_packed, meshlets, instances = b"", b"", b"", b"", b"", b""
     world_tris = []
     for qi, (pos, uvs, tris, normal) in enumerate(quads):
@@ -396,12 +406,12 @@ def test_shade_materials_end_to_end(gpu):
         meshlet_verts += tb.u32s(0, 1, 2, 3)
         tris_packed += tb.pack_triangles(tris)
         meshlets += tb.gpu_meshlet(4 * qi, 2 * qi, 4, 2, (0, 0, 0), 2.0)
-        instances += tb.gpu_instance(np.eye(4), qi, 1, 4 * qi, qi, tb.FLAG_VISIBLE)
-        world_tris += [(qi, t, [np.array(pos[k], float) for k in tris[t]], [np.array(uvs[k], float) for k in tris[t]]) for t in range(2)]
+        instances += tb.gpu_instance(np.eye(4), qi, 1, 4 * qi, qi, flags[qi], prev_world=prev_worlds[qi])
+        world_tris += [(qi, t, [np.array(pos[k], float) for k in tris[t]], [np.array(uvs[k], float) for k in tris[t]])
+                       for t in range(2)]
 
-    # Rasterize the visibility buffer in numpy (pixel centers inside a triangle's projection)
     vis = np.full((h, w, 2), tb.EMPTY, dtype=np.uint64)
-    expected_uv = {}
+    pixels = {}
     inv_vp = np.linalg.inv(view_proj)
     for y in range(h):
         for x in range(w):
@@ -414,49 +424,220 @@ def test_shade_materials_end_to_end(gpu):
                 if all(v >= 0 for v in e) or all(v <= 0 for v in e):
                     vis[y, x] = tb.payload(qi, 0, t)
                     b = ray_bary(corners, p, inv_vp)
-                    expected_uv[(x, y)] = (qi, b @ np.array(uvs))
+                    pixels[(x, y)] = (qi, b @ np.array(corners), b @ np.array(uvs))
                     break
+    buffers = {"meshlets": Buf(data=meshlets), "instances": Buf(data=instances), "positions": Buf(data=positions),
+               "attrs": Buf(data=attrs), "mverts": Buf(data=meshlet_verts), "mtris": Buf(data=tris_packed),
+               "materials": Buf(data=b"".join(materials))}
+    return buffers, vis, pixels
 
-    checker = np.array([[[1, 0, 0, 1], [0, 1, 0, 1]], [[0, 0, 1, 1], [1, 1, 1, 1]]], float)
-    ubo = tb.shade_ubo(view_proj, view_proj, (0, 0, 3), (0, 0, 1), 1.0, (1, 1, 1), 0.0, w, h, 64)
-    bufs = {"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=instances), "positions": Buf(data=positions),
-            "attrs": Buf(data=attrs), "mverts": Buf(data=meshlet_verts), "mtris": Buf(data=tris_packed), "materials": Buf(data=b"".join(materials)),
-            "items": Buf(size=8 * 64), "dispatch": Buf(data=tb.u32s(256, 0, 1, 0))}
-    images = {"vis": Img("rg32ui", data=vis), "albedo": Img("rgba8", data=checker), "hdr": Img("rgba16f", w, h),
-              "albedo_rough": Img("rgba8", w, h), "normal": Img("rgba16f", w, h), "motion": Img("rg16f", w, h)}
-    out = gpu.run(images=images, buffers=bufs, outputs=["hdr", "normal", "motion"], dispatches=[
+
+def run_on_work_items(gpu, shader, buffers, vis, ubo, textures, images, pass_bindings, outputs, max_items=64):
+    """vis_tile_classify, then `shader` on its work items with vis_surface.glsl's bindings plus `pass_bindings`."""
+    h, w = vis.shape[:2]
+    bufs = dict(buffers, ubo=Buf(data=ubo), items=Buf(size=8 * max_items), dispatch=Buf(data=tb.u32s(256, 0, 1, 0)),
+                counters=Buf(size=16))
+    surface = {0: ("ubo", "uniform_buffer"), 1: ("vis", "sampled_nearest"), 2: ("meshlets", "storage_buffer"),
+               3: ("instances", "storage_buffer"), 4: ("positions", "storage_buffer"), 5: ("attrs", "storage_buffer"),
+               6: ("mverts", "storage_buffer"), 7: ("mtris", "storage_buffer"), 8: ("materials", "storage_buffer"),
+               9: (list(textures), "sampled_nearest"), 10: ("items", "storage_buffer"), 11: ("dispatch", "storage_buffer")}
+    return gpu.run(images=dict(images, vis=Img("rg32ui", data=vis)), buffers=bufs, outputs=outputs, dispatches=[
         Dispatch("visibility/vis_tile_classify.comp.glsl", {0: ("ubo", "uniform_buffer"), 1: ("vis", "sampled_nearest"),
-                 2: ("instances", "storage_buffer"), 3: ("items", "storage_buffer"), 4: ("dispatch", "storage_buffer")},
-                 groups=groups_for(w, h)),
-        Dispatch("visibility/vis_shade_materials.comp.glsl", {
-            0: ("ubo", "uniform_buffer"), 1: ("vis", "sampled_nearest"), 2: ("meshlets", "storage_buffer"),
-            3: ("instances", "storage_buffer"), 4: ("positions", "storage_buffer"), 5: ("attrs", "storage_buffer"),
-            6: ("mverts", "storage_buffer"), 7: ("mtris", "storage_buffer"), 8: ("materials", "storage_buffer"),
-            9: ("items", "storage_buffer"), 10: (["albedo"], "sampled_nearest"), 11: ("hdr", "storage"),
-            12: ("albedo_rough", "storage"), 13: ("normal", "storage"), 14: ("motion", "storage"),
-            15: ("dispatch", "storage_buffer")}, indirect=("dispatch", 0))])
+                 2: ("instances", "storage_buffer"), 3: ("items", "storage_buffer"), 4: ("dispatch", "storage_buffer"),
+                 5: ("counters", "storage_buffer")}, groups=groups_for(w, h)),
+        Dispatch(shader, {**surface, **pass_bindings}, indirect=("dispatch", 0))])
 
-    def oct_decode(e):
-        v = np.array([e[0], e[1], 1.0 - abs(e[0]) - abs(e[1])])
-        if v[2] < 0:
-            v[:2] = (1.0 - np.abs(v[[1, 0]])) * np.where(v[:2] >= 0, 1.0, -1.0)
-        return v / np.linalg.norm(v)
+
+def test_resolve_writes_godots_normal_roughness(gpu):
+    w = h = 32
+    eye = (0.6, 0.4, 3.0)
+    view = tb.look_at_view(eye, (0, 0, 0))
+    view_proj = tb.godot_projection(70.0, 1.0, 0.1, 50.0) @ view
+    quads = [quad(-1.8, -0.7, -0.5, 0.5, 0.0),                                       # 0: flat, static
+             quad(-0.5, 0.5, -0.5, 0.5, 0.0),                                        # 1: normal-mapped, moved
+             quad(0.7, 1.8, -0.5, 0.5, 0.0, clockwise=False, normal=(0, 0, -1))]     # 2: back face, double-sided
+    materials = [tb.gpu_material(roughness=0.3),
+                 tb.gpu_material(roughness=0.6, normal_scale=0.5, tex=(tb.INVALID_TEX, 0, tb.INVALID_TEX, tb.INVALID_TEX)),
+                 tb.gpu_material(roughness=1.0, flags=1)]
+    flags = [tb.FLAG_VISIBLE, tb.FLAG_VISIBLE | tb.FLAG_DYNAMIC, tb.FLAG_VISIBLE]
+    buffers, vis, pixels = quad_scene(quads, materials, view_proj, w, h, flags=flags)
+
+    fit = 191 / 255                       # a constant best-fit scale, so the scale's use shows
+    before = np.full((h, w, 4), 51 / 255)
+    out = run_on_work_items(
+        gpu, "visibility/vis_resolve_normal_roughness.comp.glsl", buffers, vis,
+        tb.shade_ubo(view_proj, view, w, h, 64, camera_pos=eye, flags=tb.SHADE_COUNT),
+        ["normal_map"], {"normal_map": Img("rgba8", data=np.array([[[0.8, 0.5, 1.0, 1.0]]])),
+                         "normal_roughness": Img("rgba8", data=before), "best_fit": Img("r8", data=np.full((1, 1), fit))},
+        {12: ("normal_roughness", "storage"), 13: ("best_fit", "sampled_nearest"), 14: ("counters", "storage_buffer")},
+        ["normal_roughness", "counters"])
+
+    # Godot's normal map: XY from the texture (0.6, 0), Z rebuilt (0.8), the tangent frame T = +X, B = N x T = +Y,
+    # blended halfway with the normal.
+    mapped = np.array([0.0, 0.0, 1.0]) * 0.5 + np.array([0.6, 0.0, 0.8]) * 0.5
+    world_normals = {0: np.array([0.0, 0.0, 1.0]), 1: mapped / np.linalg.norm(mapped), 2: np.array([0.0, 0.0, 1.0])}
+    roughness = {0: 0.3 * 127 / 255, 1: 1.0 - 0.6 * 127 / 255, 2: 127 / 255}
+    nr = out["normal_roughness"]
+    seen = {0: 0, 1: 0, 2: 0}
+    for y in range(h):
+        for x in range(w):
+            if (x, y) not in pixels:
+                np.testing.assert_allclose(nr[y, x], before[y, x], atol=1e-6, err_msg=f"background {x},{y} was written")
+                continue
+            qi = pixels[(x, y)][0]
+            seen[qi] += 1
+            n = view[:3, :3] @ world_normals[qi]
+            n /= np.linalg.norm(n)
+            expected = np.append(n / np.abs(n).max() * fit * 0.5 + 0.5, roughness[qi])
+            np.testing.assert_allclose(nr[y, x], expected, atol=1.01 / 255, err_msg=f"quad {qi} pixel {x},{y}")
+    assert min(seen.values()) > 20
+    counters = struct.unpack("<4I", out["counters"])
+    assert counters[tb.COUNTER_COVERED] == counters[tb.COUNTER_RESOLVED] == len(pixels)
+
+
+def godot_sun(n, v, l, albedo, roughness, metallic, light_color, specular_amount):
+    """Godot's light_compute for DIFFUSE_BURLEY and SPECULAR_SCHLICK_GGX (scene_forward_lights_inc.glsl), without
+    shadows: (diffuse light, specular light)."""
+    def schlick(u):
+        return (1.0 - u) ** 5
+    ndl, ndv = max(n @ l, 0.0), max(n @ v, 1e-4)
+    hv = (v + l) / np.linalg.norm(v + l)
+    ldh, ndh = np.clip(l @ hv, 0, 1), np.clip(n @ hv, 0, 1)
+    fd90 = 2.0 * ldh * ldh * roughness - 0.5
+    diffuse = light_color * (1 / np.pi) * (1 + fd90 * schlick(ndv)) * (1 + fd90 * schlick(ndl)) * ndl
+    alpha = roughness * roughness
+    k = alpha / (1.0 - ndh * ndh + (ndh * alpha) ** 2)
+    d = k * k / np.pi
+    g = 0.5 / (2 * ndl * ndv * (1 - alpha) + (ndl + ndv) * alpha)
+    f0 = 0.04 * (1 - metallic) + albedo * metallic
+    f90 = np.clip(f0 @ np.full(3, 50 * 0.33), metallic, 1.0)
+    f = f0 + (f90 - f0) * schlick(ldh)
+    return diffuse, ndl * d * f * g * light_color * specular_amount
+
+
+def shade(gpu, buffers, vis, ubo, textures, images, outputs, color_before=None, velocity_before=None):
+    h, w = vis.shape[:2]
+    images = dict(images)
+    images["color"] = Img("rgba16f", data=np.zeros((h, w, 4)) if color_before is None else color_before)
+    images["velocity"] = Img("rg16f", data=np.zeros((h, w, 2)) if velocity_before is None else velocity_before)
+    images.setdefault("fog", Img("rgba16f", data=np.zeros((1, 1, 1, 4)), layers=1, volume=True))
+    return run_on_work_items(gpu, "visibility/vis_shade_materials.comp.glsl", buffers, vis, ubo, textures, images,
+                             {12: ("color", "storage"), 13: ("velocity", "storage"), 14: ("counters", "storage_buffer"),
+                              15: ("fog", "sampled_linear")}, outputs)
+
+
+def test_shade_materials_end_to_end(gpu):
+    w = h = 32
+    eye = np.array([0.0, 0.0, 3.0])
+    view = tb.look_at_view(eye, (0, 0, 0))
+    proj = tb.godot_projection(70.0, 1.0, 0.1, 50.0)
+    jitter = (0.01, -0.02, -0.005, 0.015)
+    view_proj = jitter_matrix(*jitter[:2]) @ proj @ view
+    prev_view_proj = jitter_matrix(*jitter[2:]) @ proj @ view
+    quads = [quad(-1.8, -0.7, -0.5, 0.5, 0.0),                                       # 0: unshaded, checker texture
+             quad(-0.5, 0.5, -0.5, 0.5, 0.0),                                        # 1: shaded, moved since last frame
+             quad(0.7, 1.8, -0.5, 0.5, 0.0, clockwise=False, normal=(0, 0, -1))]     # 2: back face, double-sided
+    albedo = {1: np.array([0.5, 0.5, 0.5]), 2: np.array([0.2, 0.6, 0.4])}
+    surface = {1: (0.5, 0.2), 2: (0.8, 0.0)}   # roughness, metallic
+    materials = [tb.gpu_material(tex=(0, tb.INVALID_TEX, tb.INVALID_TEX, tb.INVALID_TEX), flags=4),
+                 tb.gpu_material(base_color=(*albedo[1], 1), roughness=0.5, metallic=0.2, emissive=(0.05, 0.0, 0.0)),
+                 tb.gpu_material(base_color=(*albedo[2], 1), roughness=0.8, flags=1)]
+    moved = tb.translate(0.05, 0.02, 0.0)
+    buffers, vis, pixels = quad_scene(quads, materials, view_proj, w, h, prev_worlds=[None, moved, None])
+
+    sun_dir = np.array([0.3, 0.4, 0.866]) / np.linalg.norm([0.3, 0.4, 0.866])
+    sun_color, sun_energy, specular = np.array([1.0, 0.9, 0.8]), 2.0, 0.5
+    ambient = np.array([0.1, 0.1, 0.15])
+    ubo = tb.shade_ubo(view_proj, view, w, h, 64, prev_view_proj=prev_view_proj, camera_pos=eye, jitter=jitter,
+                       sun_dir=sun_dir, sun_energy=sun_energy, sun_color=sun_color, sun_specular=specular, ambient=ambient,
+                       flags=tb.SHADE_SUN | tb.SHADE_MOTION_VECTORS | tb.SHADE_COUNT)
+    checker = np.array([[[1, 0, 0, 1], [0, 1, 0, 1]], [[0, 0, 1, 1], [1, 1, 1, 1]]], float)
+    color_before = np.full((h, w, 4), [0.25, 0.5, 0.75, 0.125])
+    velocity_before = np.full((h, w, 2), -1.0)
+    out = shade(gpu, buffers, vis, ubo, ["albedo"], {"albedo": Img("rgba8", data=checker)},
+                ["color", "velocity", "counters"], color_before, velocity_before)
+
+    def ndc(clip):
+        return clip[:2] / clip[3]
 
     seen = {0: 0, 1: 0, 2: 0}
     for y in range(h):
         for x in range(w):
-            if (x, y) not in expected_uv:
-                assert not out["hdr"][y, x].any(), "background pixel was written"
+            if (x, y) not in pixels:
+                np.testing.assert_allclose(out["color"][y, x], color_before[y, x], atol=1e-3, err_msg=f"background {x},{y}")
+                np.testing.assert_allclose(out["velocity"][y, x], velocity_before[y, x], atol=1e-3)
                 continue
-            qi, uv = expected_uv[(x, y)]
+            qi, point, uv = pixels[(x, y)]
             seen[qi] += 1
+            prev_point = (moved @ np.append(point, 1.0))[:3] if qi == 1 else point
+            velocity = ((ndc(tb.project(prev_view_proj, prev_point)) - jitter[2:]) - (ndc(tb.project(view_proj, point)) - jitter[:2])) * 0.5
+            np.testing.assert_allclose(out["velocity"][y, x], velocity, atol=2e-4, err_msg=f"velocity quad {qi} pixel {x},{y}")
+            assert out["color"][y, x, 3] == 0.0                     # alpha for subsurface scattering
             if qi == 0:
                 if np.any(np.abs(uv - 0.5) < 0.03):
                     continue  # checker edge: nearest-texel choice is a coin toss
                 texel = checker[int(uv[1] * 2), int(uv[0] * 2)]
-                np.testing.assert_allclose(out["hdr"][y, x, :3], texel[:3], atol=2e-3, err_msg=f"pixel {x},{y} uv {uv}")
-            else:
-                n = oct_decode(out["normal"][y, x, :2].astype(float) * 2 - 1)
-                np.testing.assert_allclose(n, [0, 0, 1], atol=5e-3, err_msg=f"quad {qi} pixel {x},{y}")
-            assert not out["motion"][y, x].any()
+                np.testing.assert_allclose(out["color"][y, x, :3], texel[:3], atol=2e-3, err_msg=f"pixel {x},{y} uv {uv}")
+                continue
+            roughness, metallic = surface[qi]
+            v = (eye - point) / np.linalg.norm(eye - point)
+            diffuse, spec = godot_sun(np.array([0.0, 0.0, 1.0]), v, sun_dir, albedo[qi], roughness, metallic,
+                                      sun_color * sun_energy, specular)
+            emission = np.array([0.05, 0.0, 0.0]) if qi == 1 else np.zeros(3)
+            expected = emission + (ambient * albedo[qi] + diffuse * albedo[qi]) * (1 - metallic) + spec
+            np.testing.assert_allclose(out["color"][y, x, :3], expected, rtol=3e-3, atol=1e-3, err_msg=f"quad {qi} pixel {x},{y}")
     assert min(seen.values()) > 20
+    assert np.abs(out["velocity"][[y for (x, y), p in pixels.items() if p[0] == 1], [x for (x, y), p in pixels.items() if p[0] == 1]]).max() > 0.01
+    counters = struct.unpack("<4I", out["counters"])
+    assert counters[tb.COUNTER_COVERED] == counters[tb.COUNTER_SHADED] == len(pixels)
+
+
+@pytest.mark.parametrize("mode", ["exponential", "exponential_legacy", "depth"])
+def test_shade_applies_forward_plus_fog(gpu, mode):
+    w = h = 32
+    eye = np.array([0.0, 0.5, 3.0])
+    view = tb.look_at_view(eye, (0, 0, 0))
+    view_proj = tb.godot_projection(70.0, 1.0, 0.1, 50.0) @ view
+    quads = [quad(-1.5, 0.0, -1.0, 1.0, 0.0), quad(0.0, 1.5, -1.0, 1.0, -3.0)]   # two depths
+    albedo = np.array([0.8, 0.4, 0.2])
+    materials = [tb.gpu_material(base_color=(*albedo, 1))] * 2
+    buffers, vis, pixels = quad_scene(quads, materials, view_proj, w, h)
+    ambient = np.array([0.5, 0.5, 0.5])
+    fog_color = np.array([0.6, 0.7, 0.8])
+
+    kwargs = {"camera_pos": eye, "ambient": ambient, "fog_color": fog_color}
+    flags = tb.SHADE_FOG
+    images = {}
+    if mode == "depth":
+        flags |= tb.SHADE_DEPTH_FOG
+        kwargs.update(fog_density=0.9, fog_depth=(1.0, 6.0), fog_depth_curve=2.0)
+    else:
+        flags |= tb.SHADE_VOLUMETRIC_FOG | (tb.SHADE_FOG_LEGACY_BLENDING if mode == "exponential_legacy" else 0)
+        kwargs.update(fog_density=0.15, fog_height=0.0, fog_height_density=0.3, volumetric=(0.1, 0.8))
+        # Linear in z between the slice centres, so trilinear filtering returns the line itself.
+        slices = 8
+        z = (np.arange(slices) + 0.5) / slices
+        froxels = np.stack([0.2 * z, 0.1 * z, 0 * z, 1 - 0.4 * z], axis=-1).reshape(slices, 1, 1, 4)
+        images["fog"] = Img("rgba16f", data=froxels, layers=slices, volume=True)
+    ubo = tb.shade_ubo(view_proj, view, w, h, 64, flags=flags, **kwargs)
+    out = shade(gpu, buffers, vis, ubo, ["white"], dict(images, white=Img("rgba8", data=np.ones((1, 1, 4)))), ["color"])
+
+    for (x, y), (qi, point, _) in pixels.items():
+        dist = np.linalg.norm(point - eye)
+        if mode == "depth":
+            t = np.clip((dist - 1.0) / 5.0, 0, 1)
+            amount = (t * t * (3 - 2 * t)) ** 2.0 * 0.9
+        else:
+            amount = 1 - np.exp(min(0.0, -dist * 0.15))
+            amount = max(1 - np.exp(min(0.0, (point[1] - 0.0) * 0.3)), amount)
+        fog_rgb, transmittance = fog_color * amount, 1 - amount
+        if mode != "depth":
+            view_depth = -(view @ np.append(point, 1.0))[2]
+            fz = (view_depth * 0.1) ** 0.8
+            vol_rgb, vol_a = np.array([0.2 * fz, 0.1 * fz, 0.0]), 1 - 0.4 * fz
+            if mode == "exponential_legacy":
+                fog_rgb, transmittance = vol_rgb + (fog_rgb - vol_rgb) * vol_a, transmittance * vol_a
+            else:
+                fog_rgb, transmittance = fog_rgb * vol_a + vol_rgb, transmittance * vol_a
+        expected = ambient * albedo * transmittance + fog_rgb
+        np.testing.assert_allclose(out["color"][y, x, :3], expected, rtol=3e-3, atol=1e-3, err_msg=f"quad {qi} pixel {x},{y}")

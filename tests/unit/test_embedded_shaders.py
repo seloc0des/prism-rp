@@ -23,7 +23,7 @@ def stage_of(path):
 def test_header_embeds_every_track_b_shader_without_includes():
     header = embed_shaders.header_text(SHADERS)
     entries = embed_shaders.entry_points(SHADERS)
-    assert len(entries) == 18
+    assert len(entries) == 20
     for path in entries:
         assert f'{{ "{path.name}",\n\t\tR"PRISM_GLSL(#version' in header
     assert "#include" not in header

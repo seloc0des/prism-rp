@@ -283,6 +283,20 @@ jobs:
           grep -qF "[Prism RP] Track B: auto (command line) | GPU path:" godot_vulkan_qa.log
           mv track-b-off/godot_vulkan_qa.log godot_track_b_off.log
 
+      # Track B forced on draws and shades what it owns in every scene, with Chronos and Lumina on; the baseline
+      # stays stock, so anything Track B adds counts against it.
+      - name: Boot every benchmark scene again with Track B forced on
+        env:
+          QA_EFFECT_ARGS: "--prism-trackb=force"
+        run: |
+          mkdir track-b-auto
+          mv godot_baseline.log godot_vulkan_qa.log track-b-auto/
+          tests/run_vulkan_qa.sh ./custom-editor/godot.linuxbsd.editor.x86_64.prism
+          grep -qF "[Prism RP] Track B: force (command line) | GPU path: mesh" godot_vulkan_qa.log
+          grep -qE "^\[Prism RP\] Track B took a [0-9]+x[0-9]+ view\.$" godot_vulkan_qa.log
+          mv godot_vulkan_qa.log godot_track_b_force.log
+          mv track-b-auto/godot_vulkan_qa.log godot_vulkan_qa.log
+
       # Lumina's Ray-Traced Albedo view (camera rays through the scene mirror) against Godot's unshaded view.
       - name: Check Lumina's scene mirror against the unshaded view
         env:
@@ -505,6 +519,34 @@ jobs:
 
       - name: Run the test
         run: tests/engine/run_track_b_raster.sh ./custom-editor/godot.linuxbsd.editor.x86_64.prism
+
+  track-b-shade:
+    name: Track B normal_roughness and shading (lavapipe)
+    needs: linux-editor
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the custom editor
+        uses: actions/download-artifact@v4
+        with:
+          name: prism-godot-linux-editor
+          path: custom-editor
+
+      - name: Install Mesa Lavapipe, Khronos Validation Layers, Xvfb, vulkaninfo and numpy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb python3-numpy
+          chmod +x custom-editor/godot.linuxbsd.editor.x86_64.prism
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n1)" >> "$GITHUB_ENV"
+
+      # Track B only installs on the mesh GPU path, which needs a lavapipe with VK_EXT_mesh_shader (Mesa 25.1 or newer).
+      - name: Check that this lavapipe has mesh shaders
+        run: vulkaninfo | grep -q VK_EXT_mesh_shader || { echo "::error::This Mesa's lavapipe has no VK_EXT_mesh_shader."; exit 1; }
+
+      - name: Run the test
+        run: tests/engine/run_track_b_shade.sh ./custom-editor/godot.linuxbsd.editor.x86_64.prism
 
   meshlet-import:
     name: Track B meshlet import (lavapipe)

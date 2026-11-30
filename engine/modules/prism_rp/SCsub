@@ -34,7 +34,7 @@ shaders_header = env_prism.CommandNoCache(
     [str(p) for p in entry_points(shader_root)] + [str(p) for p in (shader_root / "include").glob("*.glsl")] + [str(module_dir / "embed_shaders.py")],
     env_prism.Run(embed_shaders_builder),
 )
-env_prism.Depends(Glob("register_types.cpp") + Glob("prism_track_b_raster.cpp"), shaders_header)
+env_prism.Depends(Glob("register_types.cpp") + Glob("prism_track_b_rd.cpp"), shaders_header)
 env_prism.add_source_files(env.modules_sources, "*.cpp")
 if env.editor_build:
     env_prism.add_source_files(env.modules_sources, "editor/*.cpp")

@@ -21,6 +21,7 @@ const uint PRISM_INSTANCE_FLAG_VISIBLE     = 1u << 0;
 const uint PRISM_INSTANCE_FLAG_TWO_SIDED   = 1u << 1;
 const uint PRISM_INSTANCE_FLAG_ALPHA_TEST  = 1u << 2; // routed to the masked raster pipelines
 const uint PRISM_INSTANCE_FLAG_CAST_SHADOW = 1u << 3;
+const uint PRISM_INSTANCE_FLAG_DYNAMIC     = 1u << 4; // Forward+'s INSTANCE_FLAGS_DYNAMIC: it moved this frame or last
 
 // Culling pass modes
 const uint PRISM_CULL_PASS_PHASE1_MAIN         = 0u;

@@ -21,6 +21,7 @@ LUMINA_H = REPO / "addons/prism_rp/include/prism_rp/lumina_cascades_effect.h"
 RD_UTILS_H = REPO / "addons/prism_rp/include/prism_rp/prism_rd_utils.h"
 MIRROR_H = REPO / "addons/prism_rp/include/prism_rp/lumina_scene_mirror.h"
 TRACK_B_RASTER_H = REPO / "engine/modules/prism_rp/prism_track_b_raster.h"
+TRACK_B_SHADE_H = REPO / "engine/modules/prism_rp/prism_track_b_shade.h"
 
 SHADER_TO_STRUCT = {
     "chronos_dilate_velocity": (CHRONOS_H, "DilateVelocityPushConstants"),
@@ -53,14 +54,20 @@ SHADER_TO_STRUCT = {
 # Shaders whose parameters come in a uniform buffer instead: (header, struct, block name in the shader).
 SHADER_TO_UBO = {
     "vis_cull_meshlets": (TRACK_B_RASTER_H, "VisibilityCullUBO", "CullUniformBlock"),
+    "vis_tile_classify": (TRACK_B_SHADE_H, "VisibilityShadeUBO", "ShadeUniformBlock"),
+    "vis_resolve_normal_roughness": (TRACK_B_SHADE_H, "VisibilityShadeUBO", "ShadeUniformBlock"),
+    "vis_shade_materials": (TRACK_B_SHADE_H, "VisibilityShadeUBO", "ShadeUniformBlock"),
+}
+
+# Shaders the host dispatches with neither push constants nor a uniform block, so there is nothing to compare.
+NO_PARAMETERS = {
+    "vis_dump_copy",
 }
 
 # Track B drafts (visibility buffer, virtual shadow pages; see docs/TRACK_B_SHADERS.md). No C++ dispatches
 # them yet, so there is no struct to compare against. When host code for one lands, move it from here to
 # SHADER_TO_STRUCT or SHADER_TO_UBO; test_unhosted_list_is_current fails until you do.
 UNHOSTED = {
-    "vis_shade_materials",
-    "vis_tile_classify",
     "vsp_clear_pages",
     "vsp_cull_meshlets",
     "vsp_page_request_and_invalidate",
@@ -103,8 +110,8 @@ def stem(shader: Path) -> str:
 
 
 def test_every_shader_is_mapped():
-    unmapped = [s.name for s in SHADERS if stem(s) not in SHADER_TO_STRUCT and stem(s) not in SHADER_TO_UBO]
-    assert not unmapped, f"add these shaders to SHADER_TO_STRUCT or SHADER_TO_UBO: {unmapped}"
+    unmapped = [s.name for s in SHADERS if stem(s) not in SHADER_TO_STRUCT and stem(s) not in SHADER_TO_UBO and stem(s) not in NO_PARAMETERS]
+    assert not unmapped, f"add these shaders to SHADER_TO_STRUCT, SHADER_TO_UBO or NO_PARAMETERS: {unmapped}"
 
 
 def test_unhosted_list_is_current():
@@ -133,3 +140,10 @@ def test_uniform_block_size_matches_cpp(shader):
     sizes = cpp_struct_sizes(header)
     assert struct in sizes, f"{struct} has no static_assert(sizeof(...)) in {header.name}"
     assert shader_uniform_block_size(shader, block) == sizes[struct]
+
+
+@pytest.mark.skipif(shutil.which("glslangValidator") is None, reason="glslangValidator not installed")
+@pytest.mark.parametrize("shader", [s for s in SHADERS if stem(s) in NO_PARAMETERS], ids=lambda p: p.name)
+def test_parameterless_shader_has_no_parameters(shader):
+    blocks = reflection(shader).split("Uniform block reflection:")[1].split("Buffer variable reflection:")[0].strip()
+    assert not blocks, f"{shader.name} declares {blocks}: map it in SHADER_TO_STRUCT or SHADER_TO_UBO"
