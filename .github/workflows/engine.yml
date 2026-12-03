@@ -311,7 +311,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir stress-dump
-          xvfb-run -a -s "-screen 0 1280x720x24" custom-editor/godot.linuxbsd.editor.x86_64.prism --rendering-driver vulkan \
+          xvfb-run -a -s "-screen 0 1280x720x24" custom-editor/godot.linuxbsd.editor.x86_64.prism --rendering-driver vulkan --audio-driver Dummy \
             --path project --fixed-fps 60 res://benchmarks/06_meshlet_stress.tscn --quit-after 10 -- --prism-trackb=force \
             --prism-stress-scale=0.005 --prism-trackb-dump="$PWD/stress-dump" --prism-stress-table="$PWD/stress-dump/table.json" \
             2>&1 | tee godot_stress.log
