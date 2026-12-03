@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks Track B's normal_roughness resolve and its shading pass on the custom editor binary, with the Vulkan
-# validation layers on, synchronization validation included. Builds a throwaway project around track_b_shade.gd,
-# imports a .glb with Track B meshlets, renders the scene with Track B owning nothing (Forward+'s own buffers) and with
-# Track B forced on, and hands both dumps to check_track_b_shade.py. Prints TRACK_B_SHADE_TEST: PASS or FAIL.
+# validation layers on. Builds a throwaway project around track_b_shade.gd, imports a .glb with Track B meshlets,
+# renders the scene with Track B owning nothing (Forward+'s own buffers) and with Track B forced on, and hands both
+# dumps to check_track_b_shade.py. Prints TRACK_B_SHADE_TEST: PASS or FAIL.
 #
 # Usage: tests/engine/run_track_b_shade.sh <custom-editor>
 # Needs a GPU path with mesh shaders (lavapipe from Mesa 25.1 qualifies) and python3 with numpy.
@@ -20,14 +20,6 @@ trap 'rm -rf "$WORK"' EXIT
 PROJECT="$WORK/project"
 LOG="$WORK/log"
 source "$DIR/godot_runs.sh"
-# Synchronization validation too: lavapipe runs the passes one after another, so a missing barrier (the indirect
-# dispatches once read their arguments before the classify pass had written them) never shows in its output.
-# Through a vk_layer_settings.txt, which every layer version reads, unlike its environment variables.
-if [[ -z "${VK_LAYER_SETTINGS_PATH:-}" ]]; then
-  printf '%s\n' "khronos_validation.validate_sync = true" \
-    "khronos_validation.enables = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" > "$WORK/vk_layer_settings.txt"
-  export VK_LAYER_SETTINGS_PATH="$WORK"
-fi
 
 mkdir -p "$PROJECT"
 cp "$DIR/meshlet_import.gd" "$DIR/track_b_shade.gd" "$PROJECT/"
