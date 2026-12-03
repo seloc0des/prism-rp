@@ -127,8 +127,11 @@ editor get meshlets when they're next reimported. The data adds about 80 bytes p
 game drops it on load unless Track B is drawing, which for now takes the `--prism-trackb=force` switch. With that
 switch Track B shades the surfaces it draws with placeholder lighting: the first directional light without shadows,
 flat ambient, emission and fog, so they won't match Forward+ until its full lighting lands. Add
-`--prism-trackb-view=instances` (or `meshlets`) after it to paint them a colour per instance or meshlet. To leave a
-file out, untick **Track B > Meshlets** in its import settings and reimport. Stock Godot ignores the data: the project
+`--prism-trackb-view=instances` (or `meshlets`, or `lod`) after it to paint them a colour per instance, meshlet or level
+of detail: full detail green, then yellow, orange, red, magenta, blue and cyan as levels coarsen. Track B draws distant
+parts of a mesh from coarser levels, keeping their error under `Viewport.mesh_lod_threshold` (1 pixel by default);
+`--prism-trackb-lod=off` draws everything at full detail. To leave a file out, untick **Track B > Meshlets** in its
+import settings and reimport. Stock Godot ignores the data: the project
 still opens and runs there, but a mesh it saves loses the data until the custom editor imports it again.
 
 Lumina's **Ray-Traced Albedo** debug view (`debug_view_mode` 8) also needs this build, on a GPU with ray queries, and

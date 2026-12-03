@@ -457,9 +457,12 @@ void PrismTrackBRaster::render_debug_view(RenderDataRD *p_render_data, DebugView
 	}
 	RenderSceneBuffersRD *render_buffers = p_render_data->render_buffers.ptr();
 	const Ref<PrismTrackBRasterBuffers> buffers = _get_buffers(render_buffers);
+	const RendererRD::MeshStorage::TrackBBuffers geometry = RendererRD::MeshStorage::get_singleton()->track_b_get_buffers();
 	const RID set = UniformSetCacheRD::get_singleton()->get_cache(debug_shader, 0,
 			sampled_uniform(0, buffers->vis_buffer),
-			RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, render_buffers->get_internal_texture(0)));
+			RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, render_buffers->get_internal_texture(0)),
+			buffer_uniform(2, instance_buffer.rid),
+			buffer_uniform(3, geometry.meshlet_lods));
 	const DebugViewPushConstants push_constants = { { uint32_t(buffers->size.x), uint32_t(buffers->size.y) }, uint32_t(p_view), 0 };
 
 	RD *rd = RD::get_singleton();

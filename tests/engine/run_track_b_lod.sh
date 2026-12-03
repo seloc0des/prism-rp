@@ -2,8 +2,8 @@
 # Checks Track B's cluster LOD cut (vis_cull_meshlets picking a level per part of each surface) and prints PASS or
 # FAIL: a bumpy terrain running into the distance and a sphere, drawn with a coarse threshold so the cut mixes full-detail and
 # coarser meshlets, show no crack in the visibility buffer; full detail (--prism-trackb-lod=off) draws only full-detail
-# meshlets and more of them; the two cover the same pixels but for a thin band along silhouettes; no run prints a
-# validation error.
+# meshlets and more of them; the two cover the same pixels but for a thin band along silhouettes; the LOD debug view
+# paints full-detail meshlets one colour and coarser ones others; no run prints a validation error.
 #
 # Usage: tests/engine/run_track_b_lod.sh <custom-editor>
 # Needs numpy. Point VK_DRIVER_FILES at lavapipe to run without a GPU. An empty VK_INSTANCE_LAYERS turns the
@@ -48,17 +48,19 @@ render() {
   grep -q "^TRACK_B_LOD: DONE$" "$LOG" || fail "$what didn't finish"
 }
 
-mkdir -p "$WORK/lod" "$WORK/off"
+mkdir -p "$WORK/lod" "$WORK/off" "$WORK/view"
 # Each run names its meshes' RIDs in its own dump: RIDs differ between runs.
 render "the scene with a coarse LOD threshold" --prism-trackb=force --threshold=3 --prism-trackb-dump="$WORK/lod" \
   --meshes="$WORK/lod/meshes.json"
 render "the scene at full detail" --prism-trackb=force --threshold=3 --prism-trackb-lod=off --prism-trackb-dump="$WORK/off" \
   --meshes="$WORK/off/meshes.json"
-for file in lod/meshes.json off/meshes.json lod/vis.bin lod/phase1_visible.bin lod/phase2_visible.bin off/vis.bin off/phase1_visible.bin; do
+render "the LOD debug view" --prism-trackb=force --threshold=3 --prism-trackb-view=lod --prism-trackb-dump="$WORK/view" \
+  --meshes="$WORK/view/meshes.json" --screenshot="$WORK/view.rgba"
+for file in lod/meshes.json off/meshes.json view/meshes.json view/vis.bin view.rgba lod/vis.bin lod/phase1_visible.bin lod/phase2_visible.bin off/vis.bin off/phase1_visible.bin; do
   [[ -s "$WORK/$file" ]] || fail "no $file was written"
 done
 if [[ "$failed" -eq 0 ]]; then
-  python3 "$DIR/check_track_b_lod.py" --lod "$WORK/lod" --off "$WORK/off" \
+  python3 "$DIR/check_track_b_lod.py" --lod "$WORK/lod" --off "$WORK/off" --view "$WORK/view" --view-shot "$WORK/view.rgba" \
     || fail "the LOD cut has cracks or doesn't pick levels"
 fi
 

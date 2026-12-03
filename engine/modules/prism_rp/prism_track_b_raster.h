@@ -80,6 +80,7 @@ public:
 		DEBUG_VIEW_OFF,
 		DEBUG_VIEW_INSTANCES,
 		DEBUG_VIEW_MESHLETS,
+		DEBUG_VIEW_LOD, // each meshlet's LOD level
 	};
 
 	~PrismTrackBRaster();
