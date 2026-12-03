@@ -147,3 +147,15 @@ def test_uniform_block_size_matches_cpp(shader):
 def test_parameterless_shader_has_no_parameters(shader):
     blocks = reflection(shader).split("Uniform block reflection:")[1].split("Buffer variable reflection:")[0].strip()
     assert not blocks, f"{shader.name} declares {blocks}: map it in SHADER_TO_STRUCT or SHADER_TO_UBO"
+
+
+def test_cull_chunk_size_matches_host():
+    """The host's chunks hold up to CULL_GROUP_SIZE meshlets, and vis_cull_meshlets culls PRISM_CULL_CHUNK_MESHLETS
+    per workgroup; a mismatch skips meshlets. A chunk must also fit a mesh-dispatch row for the host's cap to hold."""
+    glsl = (SHADER_ROOT / "include/visibility_common.glsl").read_text()
+    cpp = (REPO / "engine/modules/prism_rp/prism_track_b_raster.cpp").read_text()
+    chunk = int(re.search(r"#define PRISM_CULL_CHUNK_MESHLETS (\d+)u", glsl).group(1))
+    width = int(re.search(r"PRISM_MESH_DISPATCH_WIDTH = (\d+)u;", glsl).group(1))
+    host = int(re.search(r"constexpr uint32_t CULL_GROUP_SIZE = (\d+);", cpp).group(1))
+    assert chunk == host
+    assert chunk <= width

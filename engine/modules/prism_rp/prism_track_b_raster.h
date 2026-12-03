@@ -41,7 +41,7 @@ public:
 		float camera_pos_and_near[4];
 		float frustum_planes[6][4];
 		uint32_t hiz_mip_count;
-		uint32_t total_candidate_count;
+		uint32_t chunk_count;
 		uint32_t max_visible_meshlets;
 		uint32_t max_false_negatives;
 		uint32_t cull_pass_mode;
@@ -117,21 +117,22 @@ private:
 
 	Buffer instance_buffer;
 	Buffer material_buffer;
-	Buffer candidate_buffer;
+	Buffer chunk_buffer;
 	Buffer false_negative_buffer;
 	Buffer visible_buffer;
 	Buffer draw_buffer;
 	RID counter_buffer;
 	RID mesh_task_buffer;
 	RID cull_ubos[2]; // One per phase.
-	LocalVector<uint32_t> candidates;
+	LocalVector<uint32_t> chunks;
 
 	RID _raster_pipeline(uint32_t p_masked, RD::FramebufferFormatID p_format);
 	Ref<PrismTrackBRasterBuffers> _get_buffers(RenderSceneBuffersRD *p_render_buffers) const;
 
-	void _fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z, bool p_lod) const;
+	void _fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_chunks, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z,
+			bool p_lod) const;
 	void _reset_lists(bool p_keep_false_negatives);
-	void _cull(uint32_t p_phase, RID p_hi_z, uint32_t p_candidates, const RendererRD::MeshStorage::TrackBBuffers &p_geometry);
+	void _cull(uint32_t p_phase, RID p_hi_z, uint32_t p_chunks, uint32_t p_candidates, const RendererRD::MeshStorage::TrackBBuffers &p_geometry);
 	void _draw(RID p_framebuffer, bool p_clear, RID p_opaque_set, RID p_masked_set);
 	void _build_hi_z(RID p_depth, const PrismTrackBRasterBuffers &p_buffers);
 	void _read_back(RID p_buffer, const String &p_path);

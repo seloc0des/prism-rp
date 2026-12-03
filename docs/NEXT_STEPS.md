@@ -1093,6 +1093,12 @@ State on 2026-11-20:
   `prism_track_b_builder`, so the editor re-imports scenes baked by the old builder. Folds come with every weight:
   0.002 to 0.06% of a mesh's triangles, so the manifold rock's test now allows 0.01% instead of none. The extra 3,000
   meshlets cost about 0.045 ms against Gate 3's 0.65, which the bushes already miss.
+- Cluster LOD, step 7 of 7: the first culling phase takes the candidates in chunks of up to 64 meshlets of one
+  instance, a workgroup each, so the CPU writes about 6,000 pairs per frame at the gate viewpoint instead of a pair
+  per meshlet (380,000, about 3 MB). On the 4060 Ti the frame rate there rises from 121 to 125 FPS (Lumina off), the
+  culling draws the same meshlets, and culling, raster and Hi-Z still take 0.87 ms. A GPU pass that listed the chunks
+  instead was tried and dropped: Godot's scene cull has already frustum-culled the instances Track B gets, so it
+  culled nothing, and its atomic append shuffled the instance order, which made the raster 0.03 ms slower.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.

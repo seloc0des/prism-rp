@@ -323,32 +323,58 @@ CULL_VIEW_PROJ = tb.godot_projection(70.0, 1.0, 0.1, 100.0) @ CULL_VIEW
 
 
 def cull_scene(instances):
-    """instances: list of (world, flags, meshlet kwargs). One meshlet per instance."""
-    meshlets = b"".join(tb.gpu_meshlet(0, 0, 3, 10 + i, (0, 0, 0), 0.5, **kw) for i, (_, _, kw) in enumerate(instances))
-    inst = b"".join(tb.gpu_instance(world, i, 1, 0, 0, flags) for i, (world, flags, _) in enumerate(instances))
-    candidates = b"".join(tb.u32s(i, 0) for i in range(len(instances)))
-    return meshlets, inst, candidates
+    """instances: list of (world, flags, meshlet kwargs[, meshlet count]), one meshlet each unless a count is given.
+    Instance i's meshlets have 10 + i triangles. Returns the meshlets, the instances and each instance's meshlet count."""
+    meshlets, inst, counts = [], [], []
+    for i, (world, flags, kw, *count) in enumerate(instances):
+        n = count[0] if count else 1
+        meshlets += [tb.gpu_meshlet(0, 0, 3, 10 + i, (0, 0, 0), 0.5, **kw)] * n
+        inst.append(tb.gpu_instance(world, sum(counts), n, 0, 0, flags))
+        counts.append(n)
+    return b"".join(meshlets), b"".join(inst), counts
 
 
-def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1, counters=(0, 0, 0), false_negatives=b""):
-    meshlets, inst, candidates = cull_scene(instances)
-    lods = b"".join(tb.gpu_meshlet_lod() for _ in instances)  # full detail, LOD off
-    ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), 0.1, tb.frustum_planes(CULL_VIEW_PROJ), 0, len(instances),
+CULL_BINDINGS = {
+    0: ("ubo", "uniform_buffer"), 1: ("meshlets", "storage_buffer"), 2: ("instances", "storage_buffer"),
+    3: ("chunks", "storage_buffer"), 4: ("fn", "storage_buffer"), 5: ("visible", "storage_buffer"),
+    6: ("draws", "storage_buffer"), 7: ("counters", "storage_buffer"), 8: ("tasks", "storage_buffer"),
+    9: ("hiz", "sampled_nearest"), 10: ("lods", "storage_buffer")}
+
+
+def cull_chunks(counts):
+    """The host's phase 1 chunks for instances with these meshlet counts: (instance, first meshlet) per 64 meshlets."""
+    return [(i, first) for i, n in enumerate(counts) for first in range(0, n, 64)]
+
+
+def cull_dispatch(phase, chunk_count, meshlet_total):
+    """As the host dispatches: phase 1 a workgroup per chunk in rows of 65,535, phase 2 for the meshlet total (its
+    threads past the false-negative count exit)."""
+    if phase == 0:
+        groups = (min(chunk_count, 65_535), (chunk_count + 65_534) // 65_535, 1)
+    else:
+        groups = ((meshlet_total + 63) // 64, 1, 1)
+    return Dispatch("visibility/vis_cull_meshlets.comp.glsl", CULL_BINDINGS, groups=groups)
+
+
+def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1, counters=(0, 0, 0), false_negatives=b"",
+             pairs=False):
+    """Returns the counters, each list's entries (instances, or (instance, meshlet) pairs with pairs=True), sorted, the
+    mesh-task commands, the queued false negatives' instances and the raw queue."""
+    meshlets, inst, counts = cull_scene(instances)
+    chunks = cull_chunks(counts)
+    lods = tb.gpu_meshlet_lod() * sum(counts)  # full detail, LOD off
+    ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), 0.1, tb.frustum_planes(CULL_VIEW_PROJ), 0, len(chunks),
                       max_visible, max_fn, phase, (64, 64), hiz=hiz)
     dispatches, sizes = hiz_dispatches("depth", "hiz", 64, 64)
     ubo = ubo[:240] + struct.pack("<I", len(sizes)) + ubo[244:]
-    groups = ((len(instances) + 63) // 64, 1, 1)
     out = gpu.run(
         images={"depth": Img("r32f", data=np.full((64, 64), hiz_depth)), "hiz": Img("r32f", 64, 64, mips=len(sizes))},
-        buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst), "candidates": Buf(data=candidates),
+        buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst),
+                 "chunks": Buf(data=b"".join(tb.u32s(*c) for c in chunks)),
                  "fn": Buf(data=false_negatives, size=8 * max_fn), "visible": Buf(size=16 * max_visible),
                  "draws": Buf(size=32 * max_visible), "counters": Buf(data=tb.u32s(*counters, 0)),
                  "tasks": Buf(data=tb.u32s(0, 1, 1, 0, 1, 1)), "lods": Buf(data=lods)},
-        dispatches=dispatches + [Dispatch("visibility/vis_cull_meshlets.comp.glsl", {
-            0: ("ubo", "uniform_buffer"), 1: ("meshlets", "storage_buffer"), 2: ("instances", "storage_buffer"),
-            3: ("candidates", "storage_buffer"), 4: ("fn", "storage_buffer"), 5: ("visible", "storage_buffer"),
-            6: ("draws", "storage_buffer"), 7: ("counters", "storage_buffer"), 8: ("tasks", "storage_buffer"),
-            9: ("hiz", "sampled_nearest"), 10: ("lods", "storage_buffer")}, groups=groups)],
+        dispatches=dispatches + [cull_dispatch(phase, len(chunks), sum(counts))],
         outputs=["fn", "visible", "draws", "counters", "tasks"])
     counters = struct.unpack("<3I", out["counters"][:12])
     lists = {}
@@ -359,7 +385,7 @@ def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1,
             vis = struct.unpack_from("<2I", out["visible"], 8 * index)
             draw = struct.unpack_from("<4I", out["draws"], 16 * index)
             assert draw == (3 * (10 + vis[0]), 1, 0, index)
-            entries.append(vis[0])
+            entries.append(vis if pairs else vis[0])
         lists[name] = sorted(entries)
     tasks = struct.unpack("<6I", out["tasks"])
     fn = [struct.unpack_from("<2I", out["fn"], 8 * i)[0] for i in range(min(counters[1], max_fn))]
@@ -409,12 +435,21 @@ def test_cull_phase1_queues_everything_hidden(gpu):
 @pytest.mark.parametrize("visible", [64, 197, 65_600])
 def test_cull_mesh_task_command_stays_within_vulkan_guaranteed_limits(gpu, visible):
     # Vulkan guarantees 65,535 mesh workgroups along each axis and 4,194,304 in total; lavapipe allows 65,536 along X.
+    # A meshlet an instance, a chunk each: 65,600 chunks take the first phase's dispatch to a second row.
     instances = [(tb.translate(0, 0, 0), tb.FLAG_VISIBLE, {})] * visible
     counters, lists, tasks, _, _ = run_cull(gpu, instances, 0, 0.0, max_visible=visible, hiz=0)
-    assert counters[0] == visible and len(lists["opaque"]) == visible
+    assert counters[0] == visible and lists["opaque"] == list(range(visible))
     x, y, z = tasks[:3]
     assert x <= 65_535 and y <= 65_535 and z == 1 and x * y <= 4_194_304
     assert visible <= x * y < visible + x   # one workgroup per meshlet, the last row's spares fewer than a row
+
+
+def test_cull_draws_every_meshlet_of_instances_spanning_chunks(gpu):
+    counts = [1, 64, 65, 130]
+    instances = [(tb.translate(0, 0, 0), tb.FLAG_VISIBLE, {}, n) for n in counts]
+    counters, lists, _, _, _ = run_cull(gpu, instances, 0, 0.0, max_visible=sum(counts), hiz=0, pairs=True)
+    assert counters == (sum(counts), 0, 0)
+    assert lists["opaque"] == [(i, m) for i, n in enumerate(counts) for m in range(n)]
 
 
 # --------------------------------------------------------------------------- tile classification
@@ -755,20 +790,17 @@ def run_lod_cull(gpu, worlds, lod_mode, lod_scale):
     count = len(worlds) * len(LOD_CHAIN)
     meshlets = b"".join(tb.gpu_meshlet(0, 0, 3, 10 + k, (0, 0, 0), 0.5) for k in range(len(LOD_CHAIN)))
     inst = b"".join(tb.gpu_instance(world, 0, len(LOD_CHAIN), 0, 0, tb.FLAG_VISIBLE) for world in worlds)
-    candidates = b"".join(tb.u32s(i, k) for i in range(len(worlds)) for k in range(len(LOD_CHAIN)))
-    ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), LOD_NEAR, tb.frustum_planes(CULL_VIEW_PROJ), 1, count,
+    chunks = cull_chunks([len(LOD_CHAIN)] * len(worlds))
+    ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), LOD_NEAR, tb.frustum_planes(CULL_VIEW_PROJ), 1, len(chunks),
                       count, count, 0, (64, 64), hiz=0, lod_mode=lod_mode, lod_scale=lod_scale)
     out = gpu.run(
         images={"hiz": Img("r32f", data=np.zeros((1, 1)))},
-        buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst), "candidates": Buf(data=candidates),
+        buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst),
+                 "chunks": Buf(data=b"".join(tb.u32s(*c) for c in chunks)),
                  "fn": Buf(size=8 * count), "visible": Buf(size=16 * count), "draws": Buf(size=32 * count),
                  "counters": Buf(data=tb.u32s(0, 0, 0, 0)), "tasks": Buf(data=tb.u32s(0, 1, 1, 0, 1, 1)),
                  "lods": Buf(data=lod_chain_records())},
-        dispatches=[Dispatch("visibility/vis_cull_meshlets.comp.glsl", {
-            0: ("ubo", "uniform_buffer"), 1: ("meshlets", "storage_buffer"), 2: ("instances", "storage_buffer"),
-            3: ("candidates", "storage_buffer"), 4: ("fn", "storage_buffer"), 5: ("visible", "storage_buffer"),
-            6: ("draws", "storage_buffer"), 7: ("counters", "storage_buffer"), 8: ("tasks", "storage_buffer"),
-            9: ("hiz", "sampled_nearest"), 10: ("lods", "storage_buffer")}, groups=((count + 63) // 64, 1, 1))],
+        dispatches=[cull_dispatch(0, len(chunks), count)],
         outputs=["visible", "counters"])
     drawn = [[] for _ in worlds]
     for slot in range(struct.unpack("<I", out["counters"][:4])[0]):
