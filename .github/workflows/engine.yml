@@ -16,6 +16,9 @@ on:
       - "project/benchmarks/meshes/**"
       - "tests/engine/**"
       - "tests/unit/test_meshlet_builder.py"
+      - "tests/unit/test_cluster_lod.py"
+      - "tests/meshlet/**"
+      - "addons/prism_rp/thirdparty/**"
       - ".github/workflows/engine.yml"
   workflow_dispatch:
 
@@ -43,8 +46,8 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install pytest
-          .venv/bin/python -m pytest -q -k godot tests/unit/test_meshlet_builder.py | tee meshlet.txt
-          grep -q "1 passed" meshlet.txt
+          .venv/bin/python -m pytest -q -k godot tests/unit/test_meshlet_builder.py tests/unit/test_cluster_lod.py | tee meshlet.txt
+          grep -q "2 passed" meshlet.txt
 
   linux-editor:
     name: Linux editor
