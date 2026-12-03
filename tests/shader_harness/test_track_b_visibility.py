@@ -10,7 +10,7 @@ import track_b as tb
 from harness import Buf, Dispatch, Img, groups_for
 
 HELPERS = str(tb.HERE_SHADERS / "test_vis_helpers.comp.glsl")
-MODE_PAYLOAD, MODE_CULL, MODE_BARYCENTRIC, MODE_NORMAL, MODE_HIZ = range(5)
+MODE_PAYLOAD, MODE_CULL, MODE_BARYCENTRIC, MODE_NORMAL, MODE_HIZ, MODE_SAMPLES = range(6)
 
 PROJ = tb.godot_projection(70.0, 16 / 9, 0.05, 100.0)
 VIEW = tb.look_at_view((0.0, 1.0, 3.0), (0.0, 0.0, -2.0))
@@ -104,6 +104,84 @@ def test_triangle_cull_keeps_godot_front_faces(gpu):
     culled = [struct.unpack_from("<f", raw, 64 * i)[0] == 1.0 for i in range(len(cases))]
     assert culled == expected
     assert sum(expected) > 50 and len(expected) - sum(expected) > 50  # both outcomes exercised
+
+
+SAMPLE_VIEWPORT = (64.0, 48.0)
+
+
+def covers_a_pixel_centre(px, viewport) -> bool:
+    """Whether any pixel centre of the viewport lies inside the triangle or on its edge (corners in pixels)."""
+    lo = np.maximum(np.ceil(px.min(axis=0) - 0.5), 0).astype(int)
+    hi = np.minimum(np.floor(px.max(axis=0) - 0.5), np.array(viewport) - 1).astype(int)
+    for y in range(lo[1], hi[1] + 1):
+        for x in range(lo[0], hi[0] + 1):
+            c = np.array([x + 0.5, y + 0.5])
+            e = [(px[(i + 1) % 3][0] - px[i][0]) * (c[1] - px[i][1]) - (px[(i + 1) % 3][1] - px[i][1]) * (c[0] - px[i][0])
+                 for i in range(3)]
+            if min(e) >= 0 or max(e) <= 0:
+                return True
+    return False
+
+
+def run_sample_test(gpu, triangles_px):
+    vp = np.array(SAMPLE_VIEWPORT)
+    cases = []
+    for px in triangles_px:
+        ndc = px / vp * 2.0 - 1.0
+        cases.append(f4(*ndc[0], *ndc[1]) + f4(*ndc[2]) + f4(*vp) + bytes(16))
+    raw = run_helpers(gpu, MODE_SAMPLES, cases)
+    return [struct.unpack_from("<f", raw, 64 * i)[0] == 1.0 for i in range(len(cases))]
+
+
+def test_sample_cull_never_drops_a_triangle_that_covers_a_pixel_centre(gpu):
+    """The mesh shader drops triangles that would make no fragment. It must never drop one that would, and should
+    drop most of the sub-pixel ones dense meshes are made of at a distance."""
+    rng = np.random.default_rng(7)
+    triangles, covers = [], []
+    for i in range(3000):
+        size = (0.3, 0.8, 2.0, 6.0)[i % 4]
+        centre = rng.uniform(-6.0, 70.0, size=2)
+        px = centre + rng.normal(size=(3, 2)) * size
+        if i % 50 == 0:
+            px[0] = np.floor(px[0]) + 0.5  # a corner exactly on a pixel centre
+        triangles.append(px)
+        covers.append(covers_a_pixel_centre(px, SAMPLE_VIEWPORT))
+    culled = run_sample_test(gpu, triangles)
+    wrongly = [i for i in range(len(triangles)) if culled[i] and covers[i]]
+    assert not wrongly, f"dropped triangles that cover a pixel centre: {[triangles[i].tolist() for i in wrongly[:3]]}"
+    misses = [i for i in range(len(triangles)) if not covers[i]]
+    assert len(misses) > 500
+    assert sum(culled[i] for i in misses) > 0.5 * len(misses)
+
+
+def test_sample_cull_cases(gpu):
+    t = np.array
+    cases = [
+        (t([[10.6, 10.6], [11.4, 10.6], [11.0, 11.4]]), True),    # between four pixel centres
+        (t([[-5.0, 3.0], [-1.0, 3.0], [-3.0, 9.0]]), True),       # left of the viewport
+        (t([[30.0, 50.0], [40.0, 50.0], [35.0, 60.0]]), True),    # below it
+        (t([[11.5, 11.5], [12.2, 11.6], [11.8, 12.3]]), False),   # a corner on a centre
+        (t([[10.53, 10.0], [11.4, 10.0], [11.0, 11.0]]), False),  # 1/32 pixel short of a centre: snapping may reach it
+        (t([[60.0, 40.0], [80.0, 40.0], [70.0, 60.0]]), False),   # partly on screen
+    ]
+    culled = run_sample_test(gpu, [px for px, _ in cases])
+    assert culled == [expected for _, expected in cases]
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("side", ["min", "max"])
+@pytest.mark.parametrize("gap, culled", [(1 / 64, False), (1 / 32, False), (1 / 16 - 1 / 512, False), (0.2, True)])
+def test_sample_cull_margin(gpu, axis, side, gap, culled):
+    """A box edge `gap` pixels short of the centre at 10.5: snapping can carry a corner up to just under 1/16 of a
+    pixel, so anything closer must be kept. The other axis always holds a centre (20.5)."""
+    if side == "min":   # the box starts just past the centre
+        lo, hi = 10.5 + gap, 11.3
+    else:               # the box ends just before it
+        lo, hi = 9.7, 10.5 - gap
+    px = np.array([[lo, 20.0], [hi, 20.0], [hi, 21.0]])
+    if axis == 1:
+        px = px[:, ::-1].copy()
+    assert run_sample_test(gpu, [px]) == [culled]
 
 
 def ray_bary(tri, ndc, inv_view_proj):
@@ -255,7 +333,7 @@ def cull_scene(instances):
 def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1, counters=(0, 0, 0), false_negatives=b""):
     meshlets, inst, candidates = cull_scene(instances)
     ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), 0.1, tb.frustum_planes(CULL_VIEW_PROJ), 0, len(instances),
-                      max_visible, max_fn, phase, hiz=hiz)
+                      max_visible, max_fn, phase, (64, 64), hiz=hiz)
     dispatches, sizes = hiz_dispatches("depth", "hiz", 64, 64)
     ubo = ubo[:240] + struct.pack("<I", len(sizes)) + ubo[244:]
     groups = ((len(instances) + 63) // 64, 1, 1)

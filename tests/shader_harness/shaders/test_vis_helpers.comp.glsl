@@ -24,6 +24,7 @@ const uint MODE_CULL = 1u;         // a.xy, a.zw, b.xy = NDC corners; b.z = two-
 const uint MODE_BARYCENTRIC = 2u;  // a, b, c = clip corners; d.xy = pixel NDC, d.zw = 1 / viewport
 const uint MODE_NORMAL = 3u;       // a, b, c = columns of a 3x3 matrix (xyz); d.xyz = normal
 const uint MODE_HIZ = 4u;          // a = UV rect; b.x = nearest reverse-Z depth
+const uint MODE_SAMPLES = 5u;      // a.xy, a.zw, b.xy = NDC corners; c.xy = viewport size in pixels
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -58,6 +59,8 @@ void main() {
         r0 = vec4(normalize(prism_normal_matrix(m) * d.xyz), prism_det3(m));
     } else if (pc.mode == MODE_HIZ) {
         r0.x = is_hiz_occluded(u_hiz, pc.hiz_mip_count, a, b.x) ? 1.0 : 0.0;
+    } else if (pc.mode == MODE_SAMPLES) {
+        r0.x = vis_triangle_misses_samples(a.xy, a.zw, b.xy, c.xy) ? 1.0 : 0.0;
     }
 
     out_data[4u * i] = r0;

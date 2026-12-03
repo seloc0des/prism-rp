@@ -98,7 +98,7 @@ struct VkDrawMeshTasksIndirectCommandEXT {
 };
 
 // ----------------------------------------------------------------------------
-// Frame & culling uniforms (std140, 272 bytes)
+// Frame & culling uniforms (std140, 288 bytes)
 // ----------------------------------------------------------------------------
 struct VisibilityCullUBO {
     mat4  view_proj;
@@ -113,6 +113,9 @@ struct VisibilityCullUBO {
     uint  enable_frustum_cull;
     uint  enable_cone_cull;
     uint  enable_hiz_cull;
+    vec2  viewport_size;           // pixels of the visibility buffer, for the mesh shader's sample test
+    uint  _pad0;
+    uint  _pad1;
 };
 
 // ============================================================================
@@ -185,6 +188,24 @@ bool vis_triangle_culled(vec2 ndc0, vec2 ndc1, vec2 ndc2, bool two_sided, bool m
         return false;
     }
     return mirrored ? twice_area > 0.0 : twice_area < 0.0;
+}
+
+// Padding around a triangle's screen bounds, in pixels, for the rasterizer snapping its corners to the sub-pixel grid.
+// Vulkan guarantees at least 4 bits but not how corners round: up to 1/32 of a pixel when rounding, just under 1/16
+// when truncating. The extra 1/256 covers the shader's float error against the hardware's.
+const float PRISM_SAMPLE_CULL_MARGIN = 1.0 / 16.0 + 1.0 / 256.0;
+
+// True if the rasterizer can make no fragment for the triangle: its padded screen bounds hold no pixel centre of the
+// viewport in x, or none in y. That covers triangles between pixel centres, which dense meshes are mostly made of at
+// a distance, and ones off the screen. Single-sample targets only; every corner must be in front of the camera.
+bool vis_triangle_misses_samples(vec2 ndc0, vec2 ndc1, vec2 ndc2, vec2 viewport_size) {
+    vec2 p0 = (ndc0 * 0.5 + 0.5) * viewport_size;
+    vec2 p1 = (ndc1 * 0.5 + 0.5) * viewport_size;
+    vec2 p2 = (ndc2 * 0.5 + 0.5) * viewport_size;
+    // Pixel k's centre is k + 0.5: the first and last centres inside the bounds, clamped to the viewport.
+    vec2 first = max(ceil(min(min(p0, p1), p2) - (0.5 + PRISM_SAMPLE_CULL_MARGIN)), vec2(0.0));
+    vec2 last = min(floor(max(max(p0, p1), p2) + (PRISM_SAMPLE_CULL_MARGIN - 0.5)), viewport_size - 1.0);
+    return any(greaterThan(first, last));
 }
 
 // ============================================================================
