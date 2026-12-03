@@ -1008,6 +1008,14 @@ State on 2026-11-20:
   alpha-scissor plane that shadow them, and each caster's shadow is there. With Track B also claiming surfaces in the
   shadow passes, the shadows vanish and the check fails for all three lights. Track B's own surfaces aren't shadowed
   yet: its placeholder lighting has no shadows until Gate 4.
+  Benchmark scene `06_meshlet_stress` is Gate 3's scene: a colonnade down a valley of boulders and rocks with a band
+  of alpha-scissor bushes, 232 instances of five dense meshes and 16.85M triangles at the gate viewpoint, the
+  scene's first frame. `tools/make_meshlet_stress.py` writes the meshes (757,664 triangles, 20 MB, the same meshes
+  on every run) and isn't committed; they're imported without LODs, since Track B always draws full detail.
+  `tests/check_meshlet_stress.py` checks a Track B dump against the scene's mesh table: on the 4060 Ti, Track B owns
+  all 232 instances and is submitted 16,852,928 triangles in 186,890 meshlets, of which last frame's depth holds
+  back about 68,000 in the first phase. `run_vulkan_qa.sh` boots the scene with one instance of each mesh
+  (`--prism-stress-scale=0.005`), and the custom editor's QA job checks Track B owns it at that scale.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.
