@@ -944,8 +944,11 @@ State on 2026-11-20:
   the depth pre-pass and one after the opaque pass), 0008 a faster TLAS build on Vulkan (each instance written
   whole instead of field by field into mapped memory, and each BLAS's address looked up once, so 10,000 instances
   take 0.15 ms instead of 3.5), 0009 Track B meshlets in the mesh (an optional block of baked meshlet data in each
-  saved surface, which stock Godot ignores, checked on load and, while Track B is active, uploaded by mesh storage
-  into scene-wide buffers on the render thread; a game with Track B off drops it on load), 0010 deformed surfaces
+  saved surface, format 2 with every meshlet's LOD bounds and error, which stock Godot ignores, checked on load and,
+  while Track B is active, uploaded by mesh storage into scene-wide buffers on the render thread; a game with Track B
+  off drops it on load; the scene importer records the format in each import's metadata and calls an import in an
+  older format invalid, so the editor re-imports those scenes the first time it opens a project on a new engine),
+  0010 deformed surfaces
   for extensions (`RenderingServer.instance_get_deformed_surface_buffer` and `_version`: on the render thread, the
   buffer Godot's skinning and blend-shape pass last wrote one surface of a mesh instance into, and the frame it did),
   0011 a RenderingDevice barrier fix (a buffer read one way after it was read another way in the same frame now waits
@@ -968,11 +971,12 @@ State on 2026-11-20:
   AreaLight3D, and lights in physical units. The BLASes aren't indexed, because stock 4.7.2's `blas_create` checks an
   index buffer's largest index, which it records only in debug builds and only for a buffer created with its data, so
   every indexed BLAS fails in a release export.
-- The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
-  meshoptimizer (1.3, from patch 0013), and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
-  `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface that
-  isn't skinned or blend-shaped, behind the import option `track_b/meshlets` (on by default). A file of several meshes
-  imported as one ArrayMesh loses them, because Godot merges the meshes afterwards.
+- The module (`engine/modules/prism_rp`) builds the cluster LOD builder from `addons/prism_rp/src/meshlet` on Godot's
+  own meshoptimizer (1.3, from patch 0013), and embeds the Track B shaders from `addons/prism_rp/shaders` (includes
+  inlined by `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's data, each surface's cluster LOD
+  hierarchy, into every triangle surface that isn't skinned or blend-shaped, behind the import option
+  `track_b/meshlets` (on by default). A file of several meshes imported as one ArrayMesh loses them, because Godot
+  merges the meshes afterwards.
   `tests/engine/run_meshlet_import.sh` checks the data against PrismMeshletBuilder's in the editor and in a release
   export, checks the upload buffers through frees and reuse, and checks that stock 4.7.2 runs and opens the project.
   On a GPU with the mesh path and nonuniform indexing, the scene-renderer factory returns `PrismSceneRenderer`, the
@@ -1023,9 +1027,11 @@ State on 2026-11-20:
   runs at about 109 FPS with Track B and Lumina off, against 81 with Forward+, and under 40 with Lumina on either way:
   `lumina_ws_update` takes about 12 ms here. Track B's culling, raster and Hi-Z take about 1.3 ms, twice Gate 3's
   0.65 ms, nearly all of it the first phase's raster (1.16 ms, from 1.25 ms before the mesh shader dropped
-  triangles that cover no pixel centre). With the mesh shader cut down, launching the first phase's 118,000 or so
-  meshlets and reading them costs 0.2 ms, and transforming and emitting their vertices 0.7 ms, before a triangle is
-  rasterized.
+  triangles that cover no pixel centre). The first phase draws about 75,600 meshlets (57,900 opaque, 17,700
+  alpha-tested) and holds back about 68,000 behind last frame's depth; the rest fail the frustum or cone tests. With
+  the mesh shader cut down, launching those meshlets and reading them costs 0.2 ms, and transforming and emitting
+  their vertices 0.7 ms, before a triangle is rasterized: about 15 µs per thousand meshlets drawn, so 0.65 ms holds
+  roughly 29,000 at the gate's other costs.
 - Cluster LOD for Track B, step 2 of 7 (Gate 3 can't be met at full detail): `build_cluster_lod`
   (`addons/prism_rp/src/meshlet/cluster_lod_builder.cpp`, on meshoptimizer's `clusterlod.h`, vendored unchanged in
   `addons/prism_rp/thirdparty/clusterlod`) builds each mesh's LOD hierarchy: LOD0 is the mesh, then groups of about
@@ -1047,6 +1053,20 @@ State on 2026-11-20:
   (1.4 s to build all five), the cut at 1 pixel from the gate camera holds 29,967 meshlets and 1.53M triangles before
   culling, against 186,638 meshlets at full detail, and 40,004 at half a pixel. The bushes, kept at LOD0, are 18,750
   of those 29,967.
+- Cluster LOD, step 3 of 7: the import plugin bakes each surface's hierarchy into 0009's format 2: the header gains the
+  full-detail meshlet count, and every meshlet a 48-byte record of its own level's and its parent's bounding sphere and
+  error, kept in a second buffer that shares the meshlet pool's ranges. Mesh storage checks the records on load (finite,
+  errors that only grow toward the root, full detail first and then by depth) and drops data that fails. Track B
+  still draws only the full-detail meshlets; culling picks the level in step 4. A surface whose material isn't fully
+  opaque keeps full detail only, judged from its material at import, so a MeshInstance3D that later sets an
+  alpha-scissor material on an opaque surface gets coarser levels it shouldn't. Second UV seams are kept like the
+  first's. Importing the stress meshes takes 6.1 s and 0.94 GB at peak, and the imported scene is 34 MB. At full
+  detail the new meshlets cull as the old builder's did: at the gate viewpoint the first phase draws 75,595 against
+  75,393, though clusterlod doesn't weigh normal cones. Data baked before format 2 is dropped on load, and the editor
+  re-imports such scenes the first time it opens the project: patch 0009 has the scene importer write
+  `metadata={"prism_track_b": 2}` into each scene's .import file and change its settings string with the format,
+  which makes Godot's first scan check every scene. Stock 4.7.2 ignores the metadata. The stress meshes' bush carries
+  a glTF alpha-mask material, as real foliage would, so its import keeps full detail.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.

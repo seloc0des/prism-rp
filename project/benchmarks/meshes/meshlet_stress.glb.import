@@ -5,6 +5,9 @@ importer_version=1
 type="PackedScene"
 uid="uid://bg6dtmaa5tyfi"
 path="res://.godot/imported/meshlet_stress.glb-2d578966ebd161df7f15c6dc9cb98408.scn"
+metadata={
+"prism_track_b": 2
+}
 
 [deps]
 

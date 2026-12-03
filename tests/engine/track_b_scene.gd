@@ -247,8 +247,9 @@ func _owned_instance(label: String, mesh_name: String, material: BaseMaterial3D,
 
 func _expect_owned(label: String, instance: MeshInstance3D, surface: int, material: BaseMaterial3D, flags: int, factors: Dictionary) -> void:
 	var data: PackedByteArray = (instance.mesh.get("_surfaces") as Array)[surface]["prism_track_b"]
-	# After the header, meshlets, meshlet vertices and triangles, each vertex has a position and its attributes.
-	var vertex_bytes := data.size() - 16 - data.decode_u32(4) * 64 - (data.decode_u32(8) + data.decode_u32(12)) * 4
+	# After the 32-byte header, meshlets and their LOD records, meshlet vertices and triangles, each vertex has a
+	# position and its attributes.
+	var vertex_bytes := data.size() - 32 - data.decode_u32(4) * (64 + 48) - (data.decode_u32(8) + data.decode_u32(12)) * 4
 	var t := instance.global_transform
 	_owned.append({
 		"label": label,
@@ -257,7 +258,8 @@ func _expect_owned(label: String, instance: MeshInstance3D, surface: int, materi
 		"material": str(material.get_rid().get_id()),
 		"basis_and_origin": [t.basis.x.x, t.basis.x.y, t.basis.x.z, t.basis.y.x, t.basis.y.y, t.basis.y.z,
 				t.basis.z.x, t.basis.z.y, t.basis.z.z, t.origin.x, t.origin.y, t.origin.z],
-		"meshlet_count": data.decode_u32(4),
+		# Track B draws full detail until culling picks a level: the header's full-detail meshlet count.
+		"meshlet_count": data.decode_u32(16),
 		"vertex_count": vertex_bytes / (16 + 48),
 		"flags": flags,
 		"material_values": factors,

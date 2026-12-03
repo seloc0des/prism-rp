@@ -15,7 +15,6 @@ on:
       - "project/benchmarks/06_meshlet_stress.*"
       - "project/benchmarks/meshes/**"
       - "tests/engine/**"
-      - "tests/unit/test_meshlet_builder.py"
       - "tests/unit/test_cluster_lod.py"
       - "tests/meshlet/**"
       - "addons/prism_rp/thirdparty/**"
@@ -40,14 +39,14 @@ jobs:
       - name: Apply the patch set to the pinned Godot
         run: python3 engine/apply_patches.py
 
-      # The meshlet builder links against Godot's meshoptimizer (older than the repo's submodule), which only exists
-      # once the submodule is checked out, so the unit-tests job cannot run this case.
+      # The engine module links the cluster LOD builder against Godot's own meshoptimizer, which only exists once the
+      # submodule is checked out and patched, so the unit-tests job cannot run this case.
       - name: Run the meshlet tests against Godot's meshoptimizer
         run: |
           python3 -m venv .venv
           .venv/bin/pip install pytest
-          .venv/bin/python -m pytest -q -k godot tests/unit/test_meshlet_builder.py tests/unit/test_cluster_lod.py | tee meshlet.txt
-          grep -q "2 passed" meshlet.txt
+          .venv/bin/python -m pytest -q -k godot tests/unit/test_cluster_lod.py | tee meshlet.txt
+          grep -q "1 passed" meshlet.txt
 
   linux-editor:
     name: Linux editor

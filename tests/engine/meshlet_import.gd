@@ -14,8 +14,10 @@ extends Node
 # Prints one MESHLET_IMPORT line per surface, MESHLET_IMPORT_UPLOADS with the number of surfaces it gave the renderer,
 # then MESHLET_IMPORT_TEST: PASS or FAIL.
 
-const HEADER_SIZE := 16
+const VERSION := 2
+const HEADER_SIZE := 32
 const MESHLET_STRIDE := 64
+const LOD_STRIDE := 48
 const POSITION_STRIDE := 16
 const ATTRIBUTE_STRIDE := 48
 # Frames rendered after handing the renderer data, so that with Track B active it has uploaded it and the readback
@@ -106,11 +108,19 @@ func _check_surface(node: MeshInstance3D, surface: int, expect: String, referenc
 	var meshlet_count := blob.decode_u32(4)
 	var meshlet_vertex_count := blob.decode_u32(8)
 	var triangle_count := blob.decode_u32(12)
-	var expected_size := HEADER_SIZE + meshlet_count * MESHLET_STRIDE + (meshlet_vertex_count + triangle_count) * 4 \
-			+ vertex_count * (POSITION_STRIDE + ATTRIBUTE_STRIDE)
-	if blob.decode_u32(0) != 1 or meshlet_count == 0 or blob.size() != expected_size:
+	var lod0_count := blob.decode_u32(16)
+	var expected_size := HEADER_SIZE + meshlet_count * (MESHLET_STRIDE + LOD_STRIDE) \
+			+ (meshlet_vertex_count + triangle_count) * 4 + vertex_count * (POSITION_STRIDE + ATTRIBUTE_STRIDE)
+	if blob.decode_u32(0) != VERSION or meshlet_count == 0 or blob.size() != expected_size:
 		_failures.append("%s has a malformed header or size (%d bytes, expected %d)" % [label, blob.size(), expected_size])
 		return {}
+	# A surface that isn't fully opaque keeps full detail only; an opaque one with a few meshlets gets coarser levels.
+	var material := node.mesh.surface_get_material(surface) as BaseMaterial3D
+	var opaque := material == null or material.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED
+	if not opaque and meshlet_count != lod0_count:
+		_failures.append("%s isn't opaque but has %d coarser meshlets" % [label, meshlet_count - lod0_count])
+	if opaque and lod0_count >= 4 and meshlet_count <= lod0_count:
+		_failures.append("%s has %d meshlets and no coarser level" % [label, lod0_count])
 
 	var hashing := HashingContext.new()
 	hashing.start(HashingContext.HASH_SHA256)
@@ -118,7 +128,8 @@ func _check_surface(node: MeshInstance3D, surface: int, expect: String, referenc
 	print("MESHLET_IMPORT: %s: %d meshlets, %d meshlet vertices, %d triangles, sha256 %s"
 			% [label, meshlet_count, meshlet_vertex_count, triangle_count, hashing.finish().hex_encode()])
 
-	var vertices_at := HEADER_SIZE + meshlet_count * MESHLET_STRIDE
+	var lods_at := HEADER_SIZE + meshlet_count * MESHLET_STRIDE
+	var vertices_at := lods_at + meshlet_count * LOD_STRIDE
 	var triangles_at := vertices_at + meshlet_vertex_count * 4
 	var positions_at := triangles_at + triangle_count * 4
 	var attributes_at := positions_at + vertex_count * POSITION_STRIDE
@@ -131,8 +142,11 @@ func _check_surface(node: MeshInstance3D, surface: int, expect: String, referenc
 			_failures.append("--reference needs the GDExtension, and PrismMeshletBuilder isn't loaded")
 		else:
 			var built: Object = ClassDB.class_call_static("PrismMeshletBuilder", "build_surface", node.mesh, surface)
+			if built.get_lod0_meshlet_count() != lod0_count:
+				_failures.append("%s: %d full-detail meshlets, PrismMeshletBuilder has %d" % [label, lod0_count, built.get_lod0_meshlet_count()])
 			var sections := {
-				"meshlets": [blob.slice(HEADER_SIZE, vertices_at), built.get_meshlets()],
+				"meshlets": [blob.slice(HEADER_SIZE, lods_at), built.get_meshlets()],
+				"meshlet LODs": [blob.slice(lods_at, vertices_at), built.get_lods()],
 				"meshlet vertices": [blob.slice(vertices_at, triangles_at), built.get_vertices().to_byte_array()],
 				"triangles": [blob.slice(triangles_at, positions_at), built.get_triangles().to_byte_array()],
 			}
@@ -141,7 +155,7 @@ func _check_surface(node: MeshInstance3D, surface: int, expect: String, referenc
 					_failures.append("%s: the %s differ from PrismMeshletBuilder's" % [label, section])
 
 	return {"label": label, "mesh": node.mesh, "surface": surface, "data": data, "blob": blob,
-			"vertices_at": vertices_at, "triangles_at": triangles_at}
+			"lods_at": lods_at, "vertices_at": vertices_at, "triangles_at": triangles_at}
 
 
 # The vertex sections against the surface's arrays, with the import plugin's stand-ins for missing streams: an up
@@ -190,6 +204,8 @@ func _exercise_pools(baked: Array[Dictionary]) -> void:
 	_uploads += made.size()
 	await _settle()
 	var live := {made[3]: baked[3]["blob"]}
+	for i in range(4, made.size()):
+		live[made[i]] = baked[i]["blob"]
 	for i in [0, 2, 1]:
 		RenderingServer.free_rid(made[i])
 	for i in [1, 3]:
@@ -227,40 +243,82 @@ func _check_resave(instances: Array[Node], scratch: String) -> void:
 				_failures.append("%s/%d changed when saved and loaded again" % [node.name, surface])
 
 
-# Hands mesh storage broken copies of the Sphere's data, and the Sphere's data on the line surface. Each has to be
-# dropped (the run script counts the errors), and the surface kept without it.
+# Hands mesh storage broken copies of the Sphere's data, and the Sphere's data on a line surface. Each has to be
+# dropped (the run script counts the errors), and the surface kept without it. Each case prints the reason mesh storage
+# has to give, so the run script can tell a case caught by the check meant for it from one an earlier check caught.
 func _check_malformed(instances: Array[Node], baked: Array[Dictionary]) -> void:
 	var source: Dictionary = baked[0]
 	var blob: PackedByteArray = source["blob"]
-	var cases := {}
+	var meshlet_count := blob.decode_u32(4)
+	var lod0_count := blob.decode_u32(16)
+	if meshlet_count <= lod0_count:
+		_failures.append("the broken-data check needs a surface with coarser meshlets")
+		return
+	var lods_at: int = source["lods_at"]
+	var first_coarse_at := lods_at + lod0_count * LOD_STRIDE
+	var cases := {}  # what's broken: [data, the reason mesh storage gives]
+
 	var broken := blob.duplicate()
-	broken.encode_u32(0, 2)
-	cases["an unknown version"] = broken
-	cases["a short size"] = blob.slice(0, blob.size() - 4)
+	broken.encode_u32(0, VERSION + 1)
+	cases["an unknown version"] = [broken, "its version is unknown"]
+	broken = blob.duplicate()
+	broken.encode_u32(0, 1)
+	cases["the version before cluster LOD"] = [broken, "its version is unknown"]
+	broken = blob.duplicate()
+	broken.encode_u32(16, 0)
+	cases["no full-detail meshlets"] = [broken, "its full-detail meshlet count is out of range"]
+	broken = blob.duplicate()
+	broken.encode_u32(16, meshlet_count + 1)
+	cases["more full-detail meshlets than meshlets"] = [broken, "its full-detail meshlet count is out of range"]
+	cases["a short size"] = [blob.slice(0, blob.size() - 4), "its size doesn't match its header"]
 	broken = blob.duplicate()
 	broken.encode_u32(HEADER_SIZE + 8, 65)
-	cases["a meshlet over the mesh shader's vertex limit"] = broken
+	cases["a meshlet over the mesh shader's vertex limit"] = [broken, "a meshlet is outside the mesh shader's limits"]
 	broken = blob.duplicate()
 	broken.encode_u32(HEADER_SIZE + 4, blob.decode_u32(12))
-	cases["a meshlet past the triangles"] = broken
+	cases["a meshlet past the triangles"] = [broken, "a meshlet points past the meshlet vertices or triangles"]
 	broken = blob.duplicate()
 	broken.encode_u32(source["triangles_at"], 0xFFFFFF)
-	cases["a triangle past its meshlet's vertices"] = broken
+	cases["a triangle past its meshlet's vertices"] = [broken, "a triangle points past its meshlet's vertices"]
 	broken = blob.duplicate()
 	broken.encode_u32(source["vertices_at"], source["data"]["vertex_count"])
-	cases["a meshlet vertex past the surface's vertices"] = broken
+	cases["a meshlet vertex past the surface's vertices"] = [broken, "a meshlet vertex points past the surface's vertices"]
+	broken = blob.duplicate()
+	broken.encode_float(lods_at, NAN)
+	cases["a NaN in a meshlet's LOD bounds"] = [broken, "a meshlet's LOD bounds aren't finite"]
+	broken = blob.duplicate()
+	broken.encode_float(lods_at + 16, INF)
+	cases["an infinite parent centre"] = [broken, "a meshlet's LOD bounds aren't finite"]
+	broken = blob.duplicate()
+	broken.encode_float(lods_at + 12, -1.0)
+	cases["a negative radius"] = [broken, "a meshlet's LOD bounds are negative or its parent's error is under its own"]
+	broken = blob.duplicate()
+	broken.encode_float(first_coarse_at + 32, 1.0)
+	broken.encode_float(first_coarse_at + 36, 0.5)
+	cases["a parent error under the meshlet's own"] = [broken, "a meshlet's LOD bounds are negative or its parent's error is under its own"]
+	broken = blob.duplicate()
+	broken.encode_u32(lods_at + 40, 1)
+	cases["a full-detail meshlet with a depth"] = [broken, "the meshlets aren't ordered full detail first, then by depth"]
+	broken = blob.duplicate()
+	broken.encode_u32(first_coarse_at + 40, 0)
+	cases["a coarser meshlet at depth 0"] = [broken, "the meshlets aren't ordered full detail first, then by depth"]
+	broken = blob.duplicate()
+	broken.encode_u32(first_coarse_at + 40, 99)
+	cases["depths out of order"] = [broken, "the meshlets aren't ordered full detail first, then by depth"]
 
 	var made := {}
 	for reason: String in cases:
 		var data: Dictionary = source["data"].duplicate()
-		data["prism_track_b"] = cases[reason]
+		data["prism_track_b"] = cases[reason][0]
 		made[reason] = RenderingServer.mesh_create_from_surfaces([data])
+		print("MESHLET_IMPORT_EXPECT: %s" % cases[reason][1])
 	for node: MeshInstance3D in instances:
 		for surface in node.mesh.get_surface_count():
 			if node.mesh.surface_get_primitive_type(surface) != Mesh.PRIMITIVE_TRIANGLES:
 				var data: Dictionary = RenderingServer.mesh_get_surface(node.mesh.get_rid(), surface)
 				data["prism_track_b"] = blob
 				made["data on a line surface"] = RenderingServer.mesh_create_from_surfaces([data])
+				print("MESHLET_IMPORT_EXPECT: the surface isn't made of triangles")
 	await _settle()
 	for reason: String in made:
 		if not _blob(made[reason], 0).is_empty():
@@ -282,7 +340,15 @@ func _make_glb(path: String) -> void:
 	plane.size = Vector2(6, 6)
 	plane.subdivide_width = 40
 	plane.subdivide_depth = 40
-	var meshes := {"Sphere": sphere, "Torus": torus, "Grid": plane, "Mixed": _mixed_mesh()}
+	# Alpha-scissor cards: their surface has to keep full detail only.
+	var leaves := PlaneMesh.new()
+	leaves.size = Vector2(4, 4)
+	leaves.subdivide_width = 30
+	leaves.subdivide_depth = 30
+	var leaf_material := StandardMaterial3D.new()
+	leaf_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	leaves.material = leaf_material
+	var meshes := {"Sphere": sphere, "Torus": torus, "Grid": plane, "Leaves": leaves, "Mixed": _mixed_mesh()}
 	var x := -4.5
 	for mesh_name: String in meshes:
 		var instance := MeshInstance3D.new()

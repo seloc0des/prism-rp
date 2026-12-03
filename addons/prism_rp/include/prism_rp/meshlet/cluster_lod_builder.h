@@ -45,6 +45,7 @@ struct LodInput {
     size_t vertex_count = 0;
     const float *normals = nullptr;    // optional float3 per vertex: weighs simplification error, and hard edges are kept
     const float *uvs = nullptr;        // optional float2 per vertex: UV seams are kept
+    const float *uv2s = nullptr;       // optional float2 per vertex: second UV set (lightmaps), its seams kept too
     const uint32_t *indices = nullptr;
     size_t index_count = 0;
 };
@@ -54,6 +55,29 @@ struct ClusterLodData {
     std::vector<ClusterLod> lods;  // one per meshlet
     uint32_t lod0_meshlet_count = 0;
 };
+
+// Track B's GPU records, as engine patch 0009's TrackBDataHeader describes them. GpuMeshlet matches visibility_common.glsl;
+// GpuMeshletLod gets its shader twin when culling reads it. The import plugin and the GDExtension's PrismMeshletBuilder both pack through these, so
+// the two agree byte for byte.
+struct GpuMeshlet {
+    uint32_t vertex_offset, triangle_offset, vertex_count, triangle_count;
+    float center[3], radius;
+    float cone_apex[3], pad;
+    float cone_axis[3], cone_cutoff;  // backface reject: dot(normalize(apex - eye), axis) >= cutoff
+};
+static_assert(sizeof(GpuMeshlet) == 64);
+
+struct GpuMeshletLod {
+    float self_center[3], self_radius;
+    float parent_center[3], parent_radius;
+    float self_error, parent_error;  // parent_error FLT_MAX: nothing replaces this level
+    uint32_t depth, pad;
+};
+static_assert(sizeof(GpuMeshletLod) == 48);
+
+// Writes data.meshlets.meshlets.size() records of each kind to p_dst.
+void pack_gpu_meshlets(const ClusterLodData &p_data, uint8_t *p_dst);
+void pack_gpu_meshlet_lods(const ClusterLodData &p_data, uint8_t *p_dst);
 
 // Returns empty data for empty or invalid input (index count not a multiple of 3, or an index out of range) or settings
 // outside clusterlod's limits (3-256 vertices, 4-256 triangles).

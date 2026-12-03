@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstring>
 #include <utility>
 
 namespace prism::meshlet {
@@ -28,9 +29,9 @@ LodBounds to_lod_bounds(const clodBounds &p_bounds) {
     return out;
 }
 
-// Normals then UVs, interleaved, as clusterlod reads them; returns the floats per vertex.
+// Normals, UVs and second UVs, interleaved, as clusterlod reads them; returns the floats per vertex.
 size_t interleave_attributes(const LodInput &p_input, std::vector<float> &r_attributes) {
-    const size_t stride = (p_input.normals ? 3 : 0) + (p_input.uvs ? 2 : 0);
+    const size_t stride = (p_input.normals ? 3 : 0) + (p_input.uvs ? 2 : 0) + (p_input.uv2s ? 2 : 0);
     r_attributes.resize(stride * p_input.vertex_count);
     for (size_t v = 0; v < p_input.vertex_count; ++v) {
         float *out = r_attributes.data() + v * stride;
@@ -43,6 +44,11 @@ size_t interleave_attributes(const LodInput &p_input, std::vector<float> &r_attr
         if (p_input.uvs) {
             out[0] = p_input.uvs[v * 2 + 0];
             out[1] = p_input.uvs[v * 2 + 1];
+            out += 2;
+        }
+        if (p_input.uv2s) {
+            out[0] = p_input.uv2s[v * 2 + 0];
+            out[1] = p_input.uv2s[v * 2 + 1];
         }
     }
     return stride;
@@ -146,6 +152,38 @@ void append_meshlet(const PendingCluster &p_cluster, const LodInput &p_input, bo
 
 } // namespace
 
+void pack_gpu_meshlets(const ClusterLodData &p_data, uint8_t *p_dst) {
+    for (const Meshlet &m : p_data.meshlets.meshlets) {
+        GpuMeshlet g = {};
+        g.vertex_offset = m.vertex_offset;
+        g.triangle_offset = m.triangle_offset;
+        g.vertex_count = m.vertex_count;
+        g.triangle_count = m.triangle_count;
+        std::memcpy(g.center, m.center, sizeof(g.center));
+        g.radius = m.radius;
+        std::memcpy(g.cone_apex, m.cone_apex, sizeof(g.cone_apex));
+        std::memcpy(g.cone_axis, m.cone_axis, sizeof(g.cone_axis));
+        g.cone_cutoff = m.cone_cutoff;
+        std::memcpy(p_dst, &g, sizeof(g));
+        p_dst += sizeof(g);
+    }
+}
+
+void pack_gpu_meshlet_lods(const ClusterLodData &p_data, uint8_t *p_dst) {
+    for (const ClusterLod &l : p_data.lods) {
+        GpuMeshletLod g = {};
+        std::memcpy(g.self_center, l.self.center, sizeof(g.self_center));
+        g.self_radius = l.self.radius;
+        std::memcpy(g.parent_center, l.parent.center, sizeof(g.parent_center));
+        g.parent_radius = l.parent.radius;
+        g.self_error = l.self.error;
+        g.parent_error = l.parent.error;
+        g.depth = l.depth;
+        std::memcpy(p_dst, &g, sizeof(g));
+        p_dst += sizeof(g);
+    }
+}
+
 ClusterLodData build_cluster_lod(const LodInput &p_input, const LodSettings &p_settings) {
     ClusterLodData out;
     if (p_input.positions == nullptr || p_input.indices == nullptr || p_input.vertex_count == 0 || p_input.index_count == 0 ||
@@ -177,8 +215,8 @@ ClusterLodData build_cluster_lod(const LodInput &p_input, const LodSettings &p_s
     mesh.vertex_attributes_stride = attribute_stride * sizeof(float);
     mesh.attribute_weights = p_input.normals ? normal_weights : nullptr;
     mesh.attribute_count = p_input.normals ? 3 : 0;
-    // Collapses may cross smooth attribute changes but not seams: a vertex whose normal or UV differs from another at
-    // the same position stays.
+    // Collapses may cross smooth attribute changes but not seams: a vertex whose normal or either UV differs from
+    // another at the same position stays.
     mesh.attribute_protect_mask = (1u << attribute_stride) - 1u;
     StuckBorderLocks stuck_borders(p_input);
     mesh.vertex_lock = stuck_borders.data();
