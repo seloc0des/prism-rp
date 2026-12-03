@@ -14,7 +14,10 @@ export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:-VK_LAYER_KHRONOS_validation}"
 read -ra EXTRA_RIG_ARGS <<< "${QA_RIG_ARGS:-}"
 # Extra rig arguments for the Prism RP run only, so the baseline stays stock, e.g. QA_EFFECT_ARGS="--prism-trackb=force".
 read -ra EFFECT_RIG_ARGS <<< "${QA_EFFECT_ARGS:-}"
-SCENES="01_cornell_box 02_foliage_overdraw 03_thin_geometry_aliasing 04_dynamic_sponza 05_volumetrics_wboit"
+SCENES="01_cornell_box 02_foliage_overdraw 03_thin_geometry_aliasing 04_dynamic_sponza 05_volumetrics_wboit 06_meshlet_stress"
+# Scene 06 needs tools/make_meshlet_stress.py run before the import. It boots with one instance of each mesh
+# (757,664 triangles) instead of its full 16.9M, which lavapipe would take minutes over; the other scenes ignore this.
+STRESS_ARGS=(--prism-stress-scale="${QA_STRESS_SCALE:-0.005}")
 
 # CI has Xvfb; a developer machine without it gets real windows.
 if command -v xvfb-run > /dev/null; then
@@ -32,7 +35,7 @@ run_scenes() {  # $1 = log file, remaining = rig user args
     # Not --headless: headless forces the dummy renderer, so Vulkan would never start.
     "${DISPLAY_WRAP[@]}" \
       "$GODOT" --rendering-driver vulkan --path project --fixed-fps 60 \
-        "res://benchmarks/${scene}.tscn" --quit-after 30 -- "$@" "${EXTRA_RIG_ARGS[@]}" 2>&1 | tee -a "$log"
+        "res://benchmarks/${scene}.tscn" --quit-after 30 -- "$@" "${EXTRA_RIG_ARGS[@]}" "${STRESS_ARGS[@]}" 2>&1 | tee -a "$log"
   done
 }
 
@@ -52,7 +55,7 @@ if ! grep -q "\[Prism RP\] Registered" godot_vulkan_qa.log; then
 fi
 
 # Always fatal, baseline or not.
-if grep -E "SCRIPT ERROR|Parse Error|Can't open dynamic library|Failed to retrieve non-existent singleton|\[Prism RP\].*([Ff]ailed|FAILED|not found)" godot_vulkan_qa.log; then
+if grep -E "SCRIPT ERROR|Parse Error|Can't open dynamic library|Failed to retrieve non-existent singleton|\[Prism RP\].*([Ff]ailed|FAILED|not found)|\[Prism RP QA\].*(is missing|has no mesh)" godot_vulkan_qa.log; then
   echo "::error::Script, GDExtension or Prism RP errors detected!"
   exit 1
 fi

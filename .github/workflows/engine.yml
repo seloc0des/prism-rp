@@ -10,6 +10,10 @@ on:
       - "addons/prism_rp/src/**"
       - "addons/prism_rp/include/**"
       - "tests/run_vulkan_qa.sh"
+      - "tests/check_meshlet_stress.py"
+      - "tools/make_meshlet_stress.py"
+      - "project/benchmarks/06_meshlet_stress.*"
+      - "project/benchmarks/meshes/**"
       - "tests/engine/**"
       - "tests/unit/test_meshlet_builder.py"
       - ".github/workflows/engine.yml"
@@ -224,7 +228,7 @@ jobs:
       - name: Install Mesa Lavapipe, Khronos Validation Layers, Xvfb and SCons
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb build-essential python3-venv
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb build-essential python3-venv python3-numpy
           python3 -m venv .venv
           .venv/bin/pip install scons
           chmod +x custom-editor/godot.linuxbsd.editor.x86_64.prism
@@ -250,6 +254,8 @@ jobs:
           mkdir -p project/addons
           rm -rf project/addons/prism_rp
           ln -s "$(pwd)/addons/prism_rp" "$(pwd)/project/addons/prism_rp"
+          # Scene 06's meshes aren't committed; the import bakes their Track B meshlets.
+          python3 tools/make_meshlet_stress.py
           # The import pass writes .godot/extension_list.cfg; without it the GDExtension is never loaded.
           custom-editor/godot.linuxbsd.editor.x86_64.prism --headless --path project --import 2>&1 | tee godot_import.log
           test -f project/.godot/extension_list.cfg
@@ -296,6 +302,24 @@ jobs:
           grep -qE "^\[Prism RP\] Track B took a [0-9]+x[0-9]+ view\.$" godot_vulkan_qa.log
           mv godot_vulkan_qa.log godot_track_b_force.log
           mv track-b-auto/godot_vulkan_qa.log godot_vulkan_qa.log
+
+      # Scene 06 is the one Track B owns geometry in: at QA scale (one instance of each mesh), every instance it places
+      # and their triangles. 757,664 is one of each of tools/make_meshlet_stress.py's meshes; change it with them.
+      - name: Check that Track B owns the stress scene
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+        run: |
+          set -o pipefail
+          mkdir stress-dump
+          xvfb-run -a -s "-screen 0 1280x720x24" custom-editor/godot.linuxbsd.editor.x86_64.prism --rendering-driver vulkan \
+            --path project --fixed-fps 60 res://benchmarks/06_meshlet_stress.tscn --quit-after 10 -- --prism-trackb=force \
+            --prism-stress-scale=0.005 --prism-trackb-dump="$PWD/stress-dump" --prism-stress-table="$PWD/stress-dump/table.json" \
+            2>&1 | tee godot_stress.log
+          if grep -E "SCRIPT ERROR|^ERROR: |VUID-|SYNC-HAZARD" godot_stress.log; then
+            echo "::error::The stress scene printed an error."
+            exit 1
+          fi
+          python3 tests/check_meshlet_stress.py --dump stress-dump --table stress-dump/table.json --min-triangles 757664
 
       # Lumina's Ray-Traced Albedo view (camera rays through the scene mirror) against Godot's unshaded view.
       - name: Check Lumina's scene mirror against the unshaded view

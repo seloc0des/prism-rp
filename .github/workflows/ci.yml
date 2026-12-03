@@ -402,7 +402,7 @@ jobs:
       - name: Install Mesa Lavapipe (Vulkan 1.3), Khronos Validation Layers & Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb wget unzip
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools xvfb wget unzip python3-numpy
 
       - name: Download Godot ${{ env.GODOT_VERSION }} Linux binary
         run: |
@@ -415,6 +415,8 @@ jobs:
           mkdir -p project/addons
           rm -rf project/addons/prism_rp   # replace anything stale, e.g. a link committed from another machine
           ln -s "$(pwd)/addons/prism_rp" "$(pwd)/project/addons/prism_rp"
+          # Scene 06's meshes aren't committed.
+          python3 tools/make_meshlet_stress.py
           # The import pass writes .godot/extension_list.cfg; without it the GDExtension is never loaded.
           ./Godot_v${GODOT_VERSION}-stable_linux.x86_64 --headless --path project --import 2>&1 | tee godot_import.log
           test -f project/.godot/extension_list.cfg
