@@ -49,14 +49,16 @@ render() {
 }
 
 mkdir -p "$WORK/lod" "$WORK/off"
+# Each run names its meshes' RIDs in its own dump: RIDs differ between runs.
 render "the scene with a coarse LOD threshold" --prism-trackb=force --threshold=3 --prism-trackb-dump="$WORK/lod" \
-  --meshes="$WORK/meshes.json"
-render "the scene at full detail" --prism-trackb=force --threshold=3 --prism-trackb-lod=off --prism-trackb-dump="$WORK/off"
-for file in meshes.json lod/vis.bin lod/phase1_visible.bin lod/phase2_visible.bin off/vis.bin off/phase1_visible.bin; do
+  --meshes="$WORK/lod/meshes.json"
+render "the scene at full detail" --prism-trackb=force --threshold=3 --prism-trackb-lod=off --prism-trackb-dump="$WORK/off" \
+  --meshes="$WORK/off/meshes.json"
+for file in lod/meshes.json off/meshes.json lod/vis.bin lod/phase1_visible.bin lod/phase2_visible.bin off/vis.bin off/phase1_visible.bin; do
   [[ -s "$WORK/$file" ]] || fail "no $file was written"
 done
 if [[ "$failed" -eq 0 ]]; then
-  python3 "$DIR/check_track_b_lod.py" --lod "$WORK/lod" --off "$WORK/off" --meshes "$WORK/meshes.json" \
+  python3 "$DIR/check_track_b_lod.py" --lod "$WORK/lod" --off "$WORK/off" \
     || fail "the LOD cut has cracks or doesn't pick levels"
 fi
 

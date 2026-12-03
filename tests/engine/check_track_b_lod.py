@@ -71,8 +71,10 @@ def eroded(covered: np.ndarray, margin: int) -> np.ndarray:
     return inside
 
 
-def drawn_levels(dump: Path, meshes: dict, only: str | None = None) -> tuple[int, int]:
-    """Meshlets drawn in both phases at full detail and at coarser levels, of every mesh or the one named `only`."""
+def drawn_levels(dump: Path, only: str | None = None) -> tuple[int, int]:
+    """Meshlets drawn in both phases at full detail and at coarser levels, of every mesh or the one named `only`. The
+    dump's meshes.json, from track_b_lod.gd's --meshes, names its run's mesh RIDs."""
+    meshes = json.loads((dump / "meshes.json").read_text())
     scene = json.loads((dump / "scene.json").read_text())
     candidates = json.loads((dump / "raster.json").read_text())["candidates"]
     lod0 = [meshes[entry["mesh"]]["lod0"] for entry in scene["instances"]]
@@ -91,20 +93,19 @@ def drawn_levels(dump: Path, meshes: dict, only: str | None = None) -> tuple[int
     return full, coarse
 
 
-def check(lod: Path, off: Path, meshes_path: Path) -> list[str]:
-    meshes = json.loads(meshes_path.read_text())
+def check(lod: Path, off: Path) -> list[str]:
     failures = []
     for name, dump in (("LOD", lod), ("full detail", off)):
         holes = enclosed_empty_pixels(coverage(dump))
         if holes:
             failures.append(f"{name}: {holes} empty pixels inside surfaces")
-    full, coarse = drawn_levels(lod, meshes)
+    full, coarse = drawn_levels(lod)
     print(f"LOD: drew {full} full-detail and {coarse} coarser meshlets")
-    terrain_full, terrain_coarse = drawn_levels(lod, meshes, "Terrain")
+    terrain_full, terrain_coarse = drawn_levels(lod, "Terrain")
     print(f"LOD: the terrain drew {terrain_full} full-detail and {terrain_coarse} coarser meshlets")
     if terrain_full == 0 or terrain_coarse == 0:
         failures.append(f"the LOD cut doesn't mix levels within the terrain ({terrain_full} full detail, {terrain_coarse} coarser)")
-    off_full, off_coarse = drawn_levels(off, meshes)
+    off_full, off_coarse = drawn_levels(off)
     print(f"full detail: drew {off_full} full-detail and {off_coarse} coarser meshlets")
     if off_coarse:
         failures.append(f"with LOD off, {off_coarse} coarser meshlets were drawn")
@@ -130,11 +131,10 @@ def check(lod: Path, off: Path, meshes_path: Path) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--lod", type=Path, required=True, help="the dump with LOD on")
-    parser.add_argument("--off", type=Path, required=True, help="the dump with --prism-trackb-lod=off")
-    parser.add_argument("--meshes", type=Path, required=True, help="track_b_lod.gd's --meshes file")
+    parser.add_argument("--lod", type=Path, required=True, help="the dump with LOD on, holding its meshes.json")
+    parser.add_argument("--off", type=Path, required=True, help="the dump with --prism-trackb-lod=off, likewise")
     args = parser.parse_args()
-    failures = check(args.lod, args.off, args.meshes)
+    failures = check(args.lod, args.off)
     for failure in failures:
         print(f"FAIL: {failure}")
     if failures:
