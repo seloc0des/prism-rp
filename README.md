@@ -158,4 +158,4 @@ See `ROADMAP.md` for the full 24-week plan, hardware tier budgets and QA gates.
 
 ## License
 
-MIT; see `LICENSE`. `thirdparty/renderdoc/renderdoc_app.h` is RenderDoc's in-app API header, MIT-licensed by Baldur Karlsson. `thirdparty/meshoptimizer` is MIT-licensed by Arseny Kapoulkine.
+MIT; see `LICENSE`. `thirdparty/renderdoc/renderdoc_app.h` is RenderDoc's in-app API header, MIT-licensed by Baldur Karlsson. `thirdparty/meshoptimizer` and its `clusterlod.h`, copied to `addons/prism_rp/thirdparty/clusterlod`, are MIT-licensed by Arseny Kapoulkine.

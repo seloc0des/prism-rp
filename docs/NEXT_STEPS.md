@@ -1026,6 +1026,27 @@ State on 2026-11-20:
   triangles that cover no pixel centre). With the mesh shader cut down, launching the first phase's 118,000 or so
   meshlets and reading them costs 0.2 ms, and transforming and emitting their vertices 0.7 ms, before a triangle is
   rasterized.
+- Cluster LOD for Track B, step 2 of 7 (Gate 3 can't be met at full detail): `build_cluster_lod`
+  (`addons/prism_rp/src/meshlet/cluster_lod_builder.cpp`, on meshoptimizer's `clusterlod.h`, vendored unchanged in
+  `addons/prism_rp/thirdparty/clusterlod`) builds each mesh's LOD hierarchy: LOD0 is the mesh, then groups of about
+  16 neighbouring meshlets are merged and simplified with their shared borders locked, level after level. Every
+  meshlet keeps the bounds and error of its own level and of the coarser one that replaces it, so a renderer can draw
+  exactly one crack-free cut from any viewpoint. UV seams and hard normal edges are kept, so a fully faceted mesh gets
+  no coarser levels (its every vertex is a hard edge); the quality step decides whether to weigh normals instead.
+  Sloppy simplification is off, so a group that won't simplify keeps its triangles. clusterlod drops such a group
+  from the levels above and stops locking its border, so the builder locks it through `vertex_lock`: without that,
+  a mesh whose seams stop some groups early cracks in about half its cuts. Alpha-tested surfaces will get LOD0 only,
+  because simplifying cards thins foliage. `tests/unit/test_cluster_lod.py` checks LOD0 is exactly the input, the
+  limits, that bounds and errors only grow toward the root, that no level folds a triangle over, that the backface
+  cones face out, and that cuts from 200 random cameras at three thresholds are watertight, on a rock, a seamed cube
+  and a rock whose cap stops simplifying at LOD0. On that last one, a seam on every cap edge, meshoptimizer's
+  simplifier folds about 0.025% of triangles, with or without the border locks and under every simplifier option
+  tried. Each fold is within its level's error, and some pair with a neighbour into a closed fin, so that mesh's cuts
+  are checked for cracks and overlap, not for manifold edges, and its folds are capped at 0.25%. The quality step
+  checks whether folds ever show. Nothing uses the builder yet. On the stress scene's meshes
+  (1.4 s to build all five), the cut at 1 pixel from the gate camera holds 29,967 meshlets and 1.53M triangles before
+  culling, against 186,638 meshlets at full detail, and 40,004 at half a pixel. The bushes, kept at LOD0, are 18,750
+  of those 29,967.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.
