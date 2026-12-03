@@ -327,6 +327,17 @@ def test_cull_phase1_queues_everything_hidden(gpu):
     assert lists["opaque"] == [0, 1, 2] and fn == []
 
 
+@pytest.mark.parametrize("visible", [64, 197, 65_600])
+def test_cull_mesh_task_command_stays_within_vulkan_guaranteed_limits(gpu, visible):
+    # Vulkan guarantees 65,535 mesh workgroups along each axis and 4,194,304 in total; lavapipe allows 65,536 along X.
+    instances = [(tb.translate(0, 0, 0), tb.FLAG_VISIBLE, {})] * visible
+    counters, lists, tasks, _, _ = run_cull(gpu, instances, 0, 0.0, max_visible=visible, hiz=0)
+    assert counters[0] == visible and len(lists["opaque"]) == visible
+    x, y, z = tasks[:3]
+    assert x <= 65_535 and y <= 65_535 and z == 1 and x * y <= 4_194_304
+    assert visible <= x * y < visible + x   # one workgroup per meshlet, the last row's spares fewer than a row
+
+
 # --------------------------------------------------------------------------- tile classification
 
 def classify(gpu, vis, instances_materials, max_items, count=False):

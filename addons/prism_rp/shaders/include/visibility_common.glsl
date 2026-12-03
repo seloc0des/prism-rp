@@ -32,6 +32,12 @@ const uint PRISM_CULL_PASS_PHASE2_DISOCCLUSION = 1u;
 const uint PRISM_VIS_LIST_OPAQUE = 0u;
 const uint PRISM_VIS_LIST_MASKED = 1u;
 
+// A list's mesh-shader draw is (PRISM_MESH_DISPATCH_WIDTH, rows, 1) workgroups, one per visible meshlet in row order,
+// because Vulkan guarantees only 65,535 workgroups along each axis. Track B culls at most 65,535 groups of 64
+// candidates, so the rows stay within that too, and the padded total within the guaranteed 4,194,304
+// (maxMeshWorkGroupTotalCount). The last row's spare workgroups draw nothing.
+const uint PRISM_MESH_DISPATCH_WIDTH = 64u;
+
 // ----------------------------------------------------------------------------
 // 64-byte GpuMeshlet (std430), byte-identical to PrismMeshletData's records. vertex_offset and
 // triangle_offset index the scene-wide meshlet vertex / triangle buffers: the host rebases
