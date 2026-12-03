@@ -48,8 +48,10 @@ public:
 		uint32_t enable_frustum_cull;
 		uint32_t enable_cone_cull;
 		uint32_t enable_hiz_cull;
+		float viewport_size[2];
+		uint32_t pad[2];
 	};
-	static_assert(sizeof(VisibilityCullUBO) == 272);
+	static_assert(sizeof(VisibilityCullUBO) == 288);
 
 	struct HiZPushConstants {
 		int32_t src_size[2];

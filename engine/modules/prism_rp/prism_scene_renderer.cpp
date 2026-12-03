@@ -19,6 +19,7 @@ PrismSceneRenderer::PrismSceneRenderer(const Options &p_options) :
 // Forward+ calls this only for a view with its own render buffers, never for a reflection probe, and forces its
 // depth pre-pass on whenever this returns true, so neither needs checking here.
 const char *PrismSceneRenderer::_ineligible_reason(const RenderDataRD *p_render_data) {
+	// The mesh shader's sample cull (vis_triangle_misses_samples) relies on this too: it tests pixel centres only.
 	if (p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 		return "MSAA is on";
 	}

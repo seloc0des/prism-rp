@@ -74,7 +74,7 @@ uv = ndc * 0.5 + 0.5); front faces are clockwise on screen; colours are linear R
 textures through sRGB views), which is what Chronos expects.
 
 Struct sizes (std430 unless noted): `GpuMeshlet` 64, `GpuInstance` 160, `GpuVertexAttributes` 48, `GpuPbrMaterial` 80,
-`VisibilityCullUBO` 272 (std140), `VisibilityShadeUBO` 352 (std140), `VspClipmapLevel` 96 (std140), `VspUniformUBO` 992
+`VisibilityCullUBO` 288 (std140), `VisibilityShadeUBO` 352 (std140), `VspClipmapLevel` 96 (std140), `VspUniformUBO` 992
 (std140), `VspFrameState` 176. `tests/shader_harness/track_b.py` packs every one of them and is the reference.
 
 Material textures:
@@ -106,6 +106,10 @@ Visibility buffer:
 - Mesh path: each list's mesh-task command is `(min(n, 64), rows, 1)` for n visible meshlets, rows of
   `PRISM_MESH_DISPATCH_WIDTH` (64), since Vulkan guarantees only 65,535 workgroups along an axis. Bind the cull
   counters at binding 10 too: the last row's spare workgroups read them and draw nothing.
+  The mesh shader hands the rasterizer only the triangles that can make a fragment: front faces with area whose
+  screen bounds, padded by 1/16 pixel for sub-pixel snapping, hold a pixel centre of the viewport
+  (`vis_triangle_misses_samples`, which needs `viewport_size` in the cull UBO). Kept triangles keep their meshlet
+  index as the primitive id. The test assumes a single-sample visibility buffer.
 - Vertex path: draw each list's `VkDrawIndirectCommand`s non-indexed, no vertex buffers. Pipeline: cull back faces,
   front face CLOCKWISE; mirrored instances (negative determinant) need the opposite front face (a separate pass) or the
   two-sided flag. The mesh path handles mirroring itself.

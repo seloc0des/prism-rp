@@ -1016,6 +1016,13 @@ State on 2026-11-20:
   all 232 instances and is submitted 16,852,928 triangles in 186,890 meshlets, of which last frame's depth holds
   back about 68,000 in the first phase. `run_vulkan_qa.sh` boots the scene with one instance of each mesh
   (`--prism-stress-scale=0.005`), and the custom editor's QA job checks Track B owns it at that scale.
+  Timed on the 4060 Ti at Tier 2's internal 1920x1080 (fullscreen, `--prism-render-scale=1.0`, vsync off), the scene
+  runs at about 109 FPS with Track B and Lumina off, against 81 with Forward+, and under 40 with Lumina on either way:
+  `lumina_ws_update` takes about 12 ms here. Track B's culling, raster and Hi-Z take about 1.3 ms, twice Gate 3's
+  0.65 ms, nearly all of it the first phase's raster (1.16 ms, from 1.25 ms before the mesh shader dropped
+  triangles that cover no pixel centre). With the mesh shader cut down, launching the first phase's 118,000 or so
+  meshlets and reading them costs 0.2 ms, and transforming and emitting their vertices 0.7 ms, before a triangle is
+  rasterized.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.

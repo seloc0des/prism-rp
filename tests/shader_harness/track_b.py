@@ -109,10 +109,11 @@ def payload(instance_id, meshlet_id, prim_id, alpha=False) -> tuple[int, int]:
 
 
 def cull_ubo(view_proj, prev_view_proj, camera_pos, near, planes, hiz_mips, candidates, max_visible,
-             max_false_negatives, phase, frustum=1, cone=1, hiz=1) -> bytes:
+             max_false_negatives, phase, viewport, frustum=1, cone=1, hiz=1) -> bytes:
     data = mat(view_proj) + mat(prev_view_proj) + vec4(*camera_pos, near) + b"".join(vec4(*p) for p in planes)
     data += u32s(hiz_mips, candidates, max_visible, max_false_negatives, phase, frustum, cone, hiz)
-    assert len(data) == 272
+    data += struct.pack("<2f2I", *viewport, 0, 0)
+    assert len(data) == 288
     return data
 
 

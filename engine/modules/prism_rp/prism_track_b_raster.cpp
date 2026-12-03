@@ -213,6 +213,9 @@ void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_
 	// The normal-cone test looks along the ray from the camera to each meshlet, which only a perspective view has.
 	ubo.enable_cone_cull = scene->cam_orthogonal ? 0 : 1;
 	ubo.enable_hiz_cull = p_hi_z ? 1 : 0;
+	const Size2i size = p_render_data->render_buffers->get_internal_size();
+	ubo.viewport_size[0] = size.x;
+	ubo.viewport_size[1] = size.y;
 	RD::get_singleton()->buffer_update(cull_ubos[p_phase], 0, sizeof(ubo), &ubo);
 }
 
