@@ -1002,6 +1002,12 @@ State on 2026-11-20:
   two-sided one, and that every covered pixel is resolved and shaded exactly once. On lavapipe the normals agree
   within 0.03 degrees at the 99th percentile and 3.7 at worst, on a silhouette, the roughness to a byte on all but 4
   of 4,931 pixels, and the velocity within a thousandth of a pixel; the check's limits are looser.
+  Track B takes its surfaces out of the colour pass only, so Godot's shadow passes still draw them and they cast
+  Forward+'s shadows. `tests/engine/run_track_b_shadows.sh` holds that: under a directional, an omni and a spot light,
+  the floor and wall Forward+ draws come out byte-identical whether Forward+ or Track B draws the sphere and the
+  alpha-scissor plane that shadow them, and each caster's shadow is there. With Track B also claiming surfaces in the
+  shadow passes, the shadows vanish and the check fails for all three lights. Track B's own surfaces aren't shadowed
+  yet: its placeholder lighting has no shadows until Gate 4.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.
