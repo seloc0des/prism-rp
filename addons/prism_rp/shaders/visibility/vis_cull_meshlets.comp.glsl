@@ -22,7 +22,8 @@
 //
 // Host, before each phase: counters[0] = counters[2] = 0 and both mesh-task commands = {0, 1, 1};
 // before Phase 1 only: counters[1] = 0. Draw a list with vkCmdDrawIndirectCount (count =
-// min(counter, max_visible_meshlets)) or vkCmdDrawMeshTasksIndirectEXT on its mesh-task command.
+// min(counter, max_visible_meshlets)) or vkCmdDrawMeshTasksIndirectEXT on its mesh-task command, which is
+// (PRISM_MESH_DISPATCH_WIDTH, rows, 1) once the list holds more than PRISM_MESH_DISPATCH_WIDTH meshlets.
 // ============================================================================
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -83,7 +84,8 @@ void emit_visible_meshlet(uint instance_id, uint meshlet_local_id, uint triangle
     uint index = list * u_cull.max_visible_meshlets + slot;
     b_visible_meshlets[index] = VisibleMeshlet(instance_id, meshlet_local_id);
     b_draw_commands[index] = VkDrawIndirectCommand(triangle_count * 3u, 1u, 0u, index);
-    atomicMax(b_mesh_tasks_cmd[list].groupCountX, slot + 1u);
+    atomicMax(b_mesh_tasks_cmd[list].groupCountX, min(slot + 1u, PRISM_MESH_DISPATCH_WIDTH));
+    atomicMax(b_mesh_tasks_cmd[list].groupCountY, slot / PRISM_MESH_DISPATCH_WIDTH + 1u);
 }
 
 float max_axis_scale(mat4 m) {

@@ -322,6 +322,8 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 		}
 	}
 	const uint32_t candidate_count = candidates.size() / 2;
+	// This cap also keeps each list's mesh draw within Vulkan's guarantees: rows of PRISM_MESH_DISPATCH_WIDTH (64,
+	// CULL_GROUP_SIZE) number at most MAX_GROUPS.
 	ERR_FAIL_COND_V_MSG(candidate_count > MAX_GROUPS * CULL_GROUP_SIZE, false, "[Prism RP] Track B owns more meshlets than one dispatch can cull, so it draws none.");
 
 	const LocalVector<Material> &materials = p_scene.get_materials().get_materials();
@@ -354,12 +356,14 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 		buffer_uniform(4, geometry.meshlet_vertices),
 		buffer_uniform(5, geometry.meshlet_triangles),
 		buffer_uniform(6, visible_buffer.rid),
+		buffer_uniform(10, counter_buffer),
 	};
 	UniformSetCacheRD *set_cache = UniformSetCacheRD::get_singleton();
 	const RID opaque_set = set_cache->get_cache(raster_shaders[0], 0, raster_uniforms[0], raster_uniforms[1], raster_uniforms[2], raster_uniforms[3],
-			raster_uniforms[4], raster_uniforms[5], raster_uniforms[6]);
+			raster_uniforms[4], raster_uniforms[5], raster_uniforms[6], raster_uniforms[7]);
 	const RID masked_set = set_cache->get_cache(raster_shaders[1], 0, raster_uniforms[0], raster_uniforms[1], raster_uniforms[2], raster_uniforms[3],
-			raster_uniforms[4], raster_uniforms[5], raster_uniforms[6], buffer_uniform(7, geometry.attributes), buffer_uniform(8, material_buffer.rid), textures);
+			raster_uniforms[4], raster_uniforms[5], raster_uniforms[6], raster_uniforms[7], buffer_uniform(7, geometry.attributes),
+			buffer_uniform(8, material_buffer.rid), textures);
 
 	// Phase 1 draws what last frame's depth doesn't hide and queues the rest. Phase 2 tests those against this frame's
 	// depth, which now holds phase 1's meshlets too.

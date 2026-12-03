@@ -2,9 +2,9 @@
 // alpha-tested list, also outputs UVs). The entry file declares #version 460,
 // GL_GOOGLE_include_directive and GL_EXT_mesh_shader.
 //
-// One workgroup (128 threads) per visible meshlet (<= 64 vertices / 124 triangles). Dispatch with
-// vkCmdDrawMeshTasksIndirectEXT on the list's command from vis_cull_meshlets. Pair with
-// vis_raster_ms.frag.glsl / vis_raster_ms_masked.frag.glsl.
+// One workgroup (128 threads) per visible meshlet (<= 64 vertices / 124 triangles), in rows of
+// PRISM_MESH_DISPATCH_WIDTH. Dispatch with vkCmdDrawMeshTasksIndirectEXT on the list's command from
+// vis_cull_meshlets. Pair with vis_raster_ms.frag.glsl / vis_raster_ms_masked.frag.glsl.
 
 #include "visibility_common.glsl"
 #ifdef PRISM_VIS_MASKED
@@ -43,6 +43,11 @@ layout(set = 0, binding = 6, std430) readonly buffer VisibleMeshletBuffer {
     VisibleMeshlet b_visible_meshlets[];
 };
 
+// vis_cull_meshlets's counters: [0] opaque visible count, [2] masked visible count
+layout(set = 0, binding = 10, std430) readonly buffer CullCountersBuffer {
+    uint b_counters[];
+};
+
 #ifdef PRISM_VIS_MASKED
 layout(set = 0, binding = 7, std430) readonly buffer GlobalVertexAttrBuffer {
     GpuVertexAttributes b_attributes[];
@@ -59,10 +64,18 @@ shared vec4 s_clip_pos[PRISM_MESHLET_MAX_VERTICES];
 
 void main() {
 #ifdef PRISM_VIS_MASKED
-    uint vis_index = u_cull.max_visible_meshlets + gl_WorkGroupID.x;
+    uint list = PRISM_VIS_LIST_MASKED;
+    uint visible_count = b_counters[2];
 #else
-    uint vis_index = gl_WorkGroupID.x;
+    uint list = PRISM_VIS_LIST_OPAQUE;
+    uint visible_count = b_counters[0];
 #endif
+    uint slot = gl_WorkGroupID.y * PRISM_MESH_DISPATCH_WIDTH + gl_WorkGroupID.x;
+    if (slot >= min(visible_count, u_cull.max_visible_meshlets)) {
+        SetMeshOutputsEXT(0u, 0u); // a spare workgroup in the last row
+        return;
+    }
+    uint vis_index = list * u_cull.max_visible_meshlets + slot;
     uint tid = gl_LocalInvocationID.x;
 
     VisibleMeshlet vis = b_visible_meshlets[vis_index];
