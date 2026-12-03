@@ -952,7 +952,10 @@ State on 2026-11-20:
   for that frame's last write, where the barrier used to carry the earlier read's access without its stages, which the
   validation layer rejects), 0012 what Track B's renderer reads to pick its surfaces (each BaseMaterial3D publishes
   which of its shader's features Track B can draw as a material parameter, and mesh storage says where a surface's
-  meshlets sit in the scene-wide buffers and hands over the buffers).
+  meshlets sit in the scene-wide buffers and hands over the buffers), 0013 Godot's bundled meshoptimizer updated from
+  1.1.1 to 1.3, the same version as the GDExtension's submodule, which Track B's cluster LOD builder needs
+  (`meshopt_SimplifyErrorClamped` and `meshopt_SimplifyPreserveFolds`). Godot's own LOD and shadow-mesh generation
+  use it too, so meshes imported with Godot LODs can come out slightly different from stock 4.7.2's.
 - Lumina's scene mirror (`LuminaSceneMirror`, in the GDExtension) keeps the main viewport's MeshInstance3D meshes in a
   TLAS, one BLAS per mesh, with each material's albedo colour and texture, UV transform, vertex colours, alpha
   scissor and cull mode. The Ray-Traced Albedo debug view sends one camera ray per pixel through it, and
@@ -966,7 +969,7 @@ State on 2026-11-20:
   index buffer's largest index, which it records only in debug builds and only for a buffer created with its data, so
   every indexed BLAS fails in a release export.
 - The module (`engine/modules/prism_rp`) builds the meshlet builder from `addons/prism_rp/src/meshlet` on Godot's own
-  meshoptimizer 1.1.1, and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
+  meshoptimizer (1.3, from patch 0013), and embeds the Track B shaders from `addons/prism_rp/shaders` (includes inlined by
   `embed_shaders.py`). In the editor, a scene import plugin bakes 0009's meshlet data into every triangle surface that
   isn't skinned or blend-shaped, behind the import option `track_b/meshlets` (on by default). A file of several meshes
   imported as one ArrayMesh loses them, because Godot merges the meshes afterwards.
