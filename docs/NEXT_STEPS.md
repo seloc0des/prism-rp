@@ -1039,7 +1039,11 @@ State on 2026-11-20:
   because simplifying cards thins foliage. `tests/unit/test_cluster_lod.py` checks LOD0 is exactly the input, the
   limits, that bounds and errors only grow toward the root, that no level folds a triangle over, that the backface
   cones face out, and that cuts from 200 random cameras at three thresholds are watertight, on a rock, a seamed cube
-  and a rock whose cap stops simplifying at LOD0. Nothing uses the builder yet. On the stress scene's meshes
+  and a rock whose cap stops simplifying at LOD0. On that last one, a seam on every cap edge, meshoptimizer's
+  simplifier folds about 0.025% of triangles, with or without the border locks and under every simplifier option
+  tried. Each fold is within its level's error, and some pair with a neighbour into a closed fin, so that mesh's cuts
+  are checked for cracks and overlap, not for manifold edges, and its folds are capped at 0.25%. The quality step
+  checks whether folds ever show. Nothing uses the builder yet. On the stress scene's meshes
   (1.4 s to build all five), the cut at 1 pixel from the gate camera holds 29,967 meshlets and 1.53M triangles before
   culling, against 186,638 meshlets at full detail, and 40,004 at half a pixel. The bushes, kept at LOD0, are 18,750
   of those 29,967.
