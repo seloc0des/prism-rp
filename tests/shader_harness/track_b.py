@@ -81,6 +81,28 @@ def gpu_meshlet(vertex_offset, triangle_offset, vertex_count, triangle_count, ce
                        *center, radius, *cone_apex, 0.0, *cone_axis, cone_cutoff)
 
 
+FLT_MAX = 3.4028234663852886e38
+LOD_OFF, LOD_PERSPECTIVE, LOD_ORTHOGRAPHIC = 0, 1, 2  # PRISM_LOD_* in visibility_common.glsl
+
+
+def gpu_meshlet_lod(self_center=(0, 0, 0), self_radius=0.0, self_error=0.0, parent_center=(0, 0, 0), parent_radius=0.0,
+                    parent_error=FLT_MAX, depth=0) -> bytes:
+    return struct.pack("<4f4f2f2I", *self_center, self_radius, *parent_center, parent_radius, self_error, parent_error, depth, 0)
+
+
+def lod_projected_error(center, radius, error, world, camera, near, mode, scale) -> float:
+    """lod_projected_error in visibility_common.glsl, in float64."""
+    if error >= 3.0e38:
+        return FLT_MAX
+    world_scale = max(np.linalg.norm(world[:3, k]) for k in range(3))
+    projected = error * world_scale * scale
+    if mode == LOD_ORTHOGRAPHIC:
+        return projected
+    world_center = (world @ np.append(np.asarray(center, float), 1.0))[:3]
+    distance = max(np.linalg.norm(world_center - np.asarray(camera, float)) - radius * world_scale, near)
+    return projected / distance
+
+
 def gpu_instance(world, meshlet_offset, meshlet_count, vertex_base, material_id, flags, prev_world=None) -> bytes:
     prev_world = world if prev_world is None else prev_world
     return mat(world) + mat(prev_world) + struct.pack("<8I", meshlet_offset, meshlet_count, vertex_base, material_id, flags, 0, 0, 0)
@@ -109,10 +131,10 @@ def payload(instance_id, meshlet_id, prim_id, alpha=False) -> tuple[int, int]:
 
 
 def cull_ubo(view_proj, prev_view_proj, camera_pos, near, planes, hiz_mips, candidates, max_visible,
-             max_false_negatives, phase, viewport, frustum=1, cone=1, hiz=1) -> bytes:
+             max_false_negatives, phase, viewport, frustum=1, cone=1, hiz=1, lod_mode=LOD_OFF, lod_scale=0.0) -> bytes:
     data = mat(view_proj) + mat(prev_view_proj) + vec4(*camera_pos, near) + b"".join(vec4(*p) for p in planes)
     data += u32s(hiz_mips, candidates, max_visible, max_false_negatives, phase, frustum, cone, hiz)
-    data += struct.pack("<2f2I", *viewport, 0, 0)
+    data += struct.pack("<2fIf", *viewport, lod_mode, lod_scale)
     assert len(data) == 288
     return data
 

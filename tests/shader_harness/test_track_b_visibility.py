@@ -332,6 +332,7 @@ def cull_scene(instances):
 
 def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1, counters=(0, 0, 0), false_negatives=b""):
     meshlets, inst, candidates = cull_scene(instances)
+    lods = b"".join(tb.gpu_meshlet_lod() for _ in instances)  # full detail, LOD off
     ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), 0.1, tb.frustum_planes(CULL_VIEW_PROJ), 0, len(instances),
                       max_visible, max_fn, phase, (64, 64), hiz=hiz)
     dispatches, sizes = hiz_dispatches("depth", "hiz", 64, 64)
@@ -342,12 +343,12 @@ def run_cull(gpu, instances, phase, hiz_depth, max_visible=16, max_fn=16, hiz=1,
         buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst), "candidates": Buf(data=candidates),
                  "fn": Buf(data=false_negatives, size=8 * max_fn), "visible": Buf(size=16 * max_visible),
                  "draws": Buf(size=32 * max_visible), "counters": Buf(data=tb.u32s(*counters, 0)),
-                 "tasks": Buf(data=tb.u32s(0, 1, 1, 0, 1, 1))},
+                 "tasks": Buf(data=tb.u32s(0, 1, 1, 0, 1, 1)), "lods": Buf(data=lods)},
         dispatches=dispatches + [Dispatch("visibility/vis_cull_meshlets.comp.glsl", {
             0: ("ubo", "uniform_buffer"), 1: ("meshlets", "storage_buffer"), 2: ("instances", "storage_buffer"),
             3: ("candidates", "storage_buffer"), 4: ("fn", "storage_buffer"), 5: ("visible", "storage_buffer"),
             6: ("draws", "storage_buffer"), 7: ("counters", "storage_buffer"), 8: ("tasks", "storage_buffer"),
-            9: ("hiz", "sampled_nearest")}, groups=groups)],
+            9: ("hiz", "sampled_nearest"), 10: ("lods", "storage_buffer")}, groups=groups)],
         outputs=["fn", "visible", "draws", "counters", "tasks"])
     counters = struct.unpack("<3I", out["counters"][:12])
     lists = {}
@@ -730,3 +731,101 @@ def test_shade_applies_forward_plus_fog(gpu, mode):
                 fog_rgb, transmittance = fog_rgb * vol_a + vol_rgb, transmittance * vol_a
         expected = ambient * albedo * transmittance + fog_rgb
         np.testing.assert_allclose(out["color"][y, x, :3], expected, rtol=3e-3, atol=1e-3, err_msg=f"quad {qi} pixel {x},{y}")
+
+
+# --------------------------------------------------------------------------- cluster LOD selection
+
+# A chain of four levels, full detail first: level k's parent is level k + 1, and the last has no parent. Errors and
+# spheres grow toward the root, as the builder makes them. Every meshlet sits at the origin, inside the view.
+LOD_CHAIN = [((0.0, 0.0, 0.0), 0.5 + 0.1 * k, 0.0 if k == 0 else 0.002 * 4 ** k) for k in range(4)]
+LOD_NEAR = 0.1
+
+
+def lod_chain_records():
+    records = []
+    for k, (center, radius, error) in enumerate(LOD_CHAIN):
+        parent = LOD_CHAIN[k + 1] if k + 1 < len(LOD_CHAIN) else ((0.0, 0.0, 0.0), 0.0, tb.FLT_MAX)
+        records.append(tb.gpu_meshlet_lod(center, radius, error, parent[0], parent[1], parent[2], depth=k))
+    return b"".join(records)
+
+
+def run_lod_cull(gpu, worlds, lod_mode, lod_scale):
+    """Culls every level of the chain for each instance transform, with Hi-Z off. Returns, per instance, the levels
+    drawn."""
+    count = len(worlds) * len(LOD_CHAIN)
+    meshlets = b"".join(tb.gpu_meshlet(0, 0, 3, 10 + k, (0, 0, 0), 0.5) for k in range(len(LOD_CHAIN)))
+    inst = b"".join(tb.gpu_instance(world, 0, len(LOD_CHAIN), 0, 0, tb.FLAG_VISIBLE) for world in worlds)
+    candidates = b"".join(tb.u32s(i, k) for i in range(len(worlds)) for k in range(len(LOD_CHAIN)))
+    ubo = tb.cull_ubo(CULL_VIEW_PROJ, CULL_VIEW_PROJ, (0, 0, 5), LOD_NEAR, tb.frustum_planes(CULL_VIEW_PROJ), 1, count,
+                      count, count, 0, (64, 64), hiz=0, lod_mode=lod_mode, lod_scale=lod_scale)
+    out = gpu.run(
+        images={"hiz": Img("r32f", data=np.zeros((1, 1)))},
+        buffers={"ubo": Buf(data=ubo), "meshlets": Buf(data=meshlets), "instances": Buf(data=inst), "candidates": Buf(data=candidates),
+                 "fn": Buf(size=8 * count), "visible": Buf(size=16 * count), "draws": Buf(size=32 * count),
+                 "counters": Buf(data=tb.u32s(0, 0, 0, 0)), "tasks": Buf(data=tb.u32s(0, 1, 1, 0, 1, 1)),
+                 "lods": Buf(data=lod_chain_records())},
+        dispatches=[Dispatch("visibility/vis_cull_meshlets.comp.glsl", {
+            0: ("ubo", "uniform_buffer"), 1: ("meshlets", "storage_buffer"), 2: ("instances", "storage_buffer"),
+            3: ("candidates", "storage_buffer"), 4: ("fn", "storage_buffer"), 5: ("visible", "storage_buffer"),
+            6: ("draws", "storage_buffer"), 7: ("counters", "storage_buffer"), 8: ("tasks", "storage_buffer"),
+            9: ("hiz", "sampled_nearest"), 10: ("lods", "storage_buffer")}, groups=((count + 63) // 64, 1, 1))],
+        outputs=["visible", "counters"])
+    drawn = [[] for _ in worlds]
+    for slot in range(struct.unpack("<I", out["counters"][:4])[0]):
+        instance_id, level = struct.unpack_from("<2I", out["visible"], 8 * slot)
+        drawn[instance_id].append(level)
+    return [sorted(levels) for levels in drawn]
+
+
+def expected_level(world, lod_mode, lod_scale):
+    """The level the reference picks, or None when a level's error lands within float error of the threshold."""
+    picked = []
+    for k, (center, radius, error) in enumerate(LOD_CHAIN):
+        parent = LOD_CHAIN[k + 1] if k + 1 < len(LOD_CHAIN) else ((0, 0, 0), 0.0, tb.FLT_MAX)
+        own = tb.lod_projected_error(center, radius, error, world, (0, 0, 5), LOD_NEAR, lod_mode, lod_scale)
+        up = tb.lod_projected_error(parent[0], parent[1], parent[2], world, (0, 0, 5), LOD_NEAR, lod_mode, lod_scale)
+        if min(abs(own - 1.0), abs(up - 1.0)) < 1e-4:
+            return None
+        if own <= 1.0 < up:
+            picked.append(k)
+    assert len(picked) == 1
+    return picked[0]
+
+
+def placed(distance, scale):
+    world = np.diag([*scale, 1.0])
+    world[2, 3] = 5.0 - distance  # on the camera's axis, `distance` in front of it
+    return world
+
+
+def test_lod_draws_exactly_one_level_per_chain_and_coarser_with_distance(gpu):
+    # Dense enough that every level change lands between two neighbouring distances many times over, so a threshold
+    # that's off by a few percent leaves some chain with no level or two.
+    distances = list(np.geomspace(0.15, 90.0, 200))
+    worlds = [placed(d, s) for s in ((1, 1, 1), (2, 2, 2), (1, 3, 1)) for d in distances]
+    drawn = run_lod_cull(gpu, worlds, tb.LOD_PERSPECTIVE, 400.0)
+    for world, levels in zip(worlds, drawn):
+        expected = expected_level(world, tb.LOD_PERSPECTIVE, 400.0)
+        assert len(levels) == 1, f"drew levels {levels} at {world[2, 3]}"
+        if expected is not None:
+            assert levels == [expected]
+    unit = [levels[0] for levels in drawn[:len(distances)]]
+    assert unit == sorted(unit) and unit[0] == 0 and unit[-1] == len(LOD_CHAIN) - 1  # all levels, coarser further out
+    # A larger instance draws finer at the same distance, and non-uniform scale goes by its largest axis: (1, 3, 1)
+    # draws as fine as uniform 3 would, so at least as fine as uniform 2.
+    unit, double, stretched = drawn[:len(distances)], drawn[len(distances):2 * len(distances)], drawn[2 * len(distances):]
+    assert all(big <= small for big, small in zip(double, unit))
+    assert all(tall <= big for tall, big in zip(stretched, double))
+
+
+def test_lod_orthographic_ignores_distance(gpu):
+    worlds = [placed(d, (1, 1, 1)) for d in (0.3, 5.0, 60.0)]
+    for scale in (100.0, 2000.0):
+        drawn = run_lod_cull(gpu, worlds, tb.LOD_ORTHOGRAPHIC, scale)
+        expected = expected_level(worlds[0], tb.LOD_ORTHOGRAPHIC, scale)
+        assert drawn == [[expected]] * len(worlds)
+
+
+def test_lod_off_draws_full_detail_only(gpu):
+    worlds = [placed(d, (1, 1, 1)) for d in (0.3, 5.0, 60.0)]
+    assert run_lod_cull(gpu, worlds, tb.LOD_OFF, 400.0) == [[0]] * len(worlds)

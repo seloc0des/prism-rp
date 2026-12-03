@@ -7,8 +7,9 @@
 // Prism RP — Two-Phase GPU Meshlet Culler
 //
 // Pass 0 (PRISM_CULL_PASS_PHASE1_MAIN):
-//   - Evaluates candidate (instance_id, meshlet_local_id) items.
-//   - Frustum + backface normal-cone culling, then a Hi-Z test of where the meshlet was LAST frame
+//   - Evaluates candidate (instance_id, meshlet_local_id) items: every meshlet of every LOD level.
+//   - Keeps the level of detail this view draws (lod_meshlet_selected), then frustum + backface normal-cone
+//     culling, then a Hi-Z test of where the meshlet was LAST frame
 //     against last frame's Hi-Z ("was it hidden last frame?").
 //   - Visible meshlets -> visible list + draw commands. Hi-Z rejects -> false-negative queue for
 //     Phase 2 (drawn right away if the queue is full, so nothing disappears).
@@ -76,6 +77,11 @@ layout(set = 0, binding = 8, std430) buffer MeshTasksIndirectBuffer {
 // Phase 1: previous frame's Hi-Z pyramid. Phase 2: this frame's, rebuilt after Phase 1.
 layout(set = 0, binding = 9) uniform sampler2D u_hiz_pyramid;
 
+// One LOD record per meshlet, at the meshlet's index in b_meshlets
+layout(set = 0, binding = 10, std430) readonly buffer MeshletLodBuffer {
+    GpuMeshletLod b_meshlet_lods[];
+};
+
 void emit_visible_meshlet(uint instance_id, uint meshlet_local_id, uint triangle_count, uint list) {
     uint slot = atomicAdd(b_counters[list == PRISM_VIS_LIST_MASKED ? 2u : 0u], 1u);
     if (slot >= u_cull.max_visible_meshlets) {
@@ -134,8 +140,13 @@ void main() {
     vec3 world_center  = (M * vec4(m.bound_sphere.xyz, 1.0)).xyz;
     float world_radius = m.bound_sphere.w * max_axis_scale(M);
 
-    // 1. Frustum and normal-cone culling (Phase 1 only; Phase 2 items already passed both)
+    // 1. Level of detail, frustum and normal-cone culling (Phase 1 only; Phase 2 items already passed them). Every level
+    //    of every surface is a candidate, and only the cut for this view goes on.
     if (phase1) {
+        LodView view = LodView(u_cull.lod_mode, u_cull.lod_scale, u_cull.camera_pos_and_near.xyz, u_cull.camera_pos_and_near.w);
+        if (!lod_meshlet_selected(b_meshlet_lods[inst.meshlet_offset + meshlet_local_id], M, max_axis_scale(M), view)) {
+            return;
+        }
         if (u_cull.enable_frustum_cull != 0u &&
                 !sphere_in_frustum(world_center, world_radius, u_cull.frustum_planes)) {
             return;

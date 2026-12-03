@@ -54,6 +54,24 @@ void append_counters(const Vector<uint8_t> &p_data, const String &p_path, int p_
 	file->store_string(vformat("phase%d %d %d %d\n", p_phase, counters[COUNTER_OPAQUE], counters[1], counters[COUNTER_MASKED]));
 }
 
+// VisibilityCullUBO's lod_mode and lod_scale. Godot's LOD threshold is a fraction of the viewport's output width
+// (Viewport.mesh_lod_threshold, in pixels, over that width), and 0 when its "disable LOD" debug draw is on. A level's
+// error e at distance d covers e * P11 * height / (2d) internal pixels, and the culler keeps it under the threshold's
+// pixel count, so like Forward+'s mesh LOD it measures in internal pixels: a lower 3D scale draws coarser levels.
+void lod_view(const RenderDataRD *p_render_data, bool p_lod, uint32_t &r_mode, float &r_scale) {
+	const RenderSceneDataRD *scene = p_render_data->scene_data;
+	const float threshold = scene->screen_mesh_lod_threshold;
+	if (!p_lod || threshold <= 0.0f) {
+		r_mode = PrismTrackBRaster::LOD_OFF;
+		r_scale = 0.0f;
+		return;
+	}
+	const Size2i internal = p_render_data->render_buffers->get_internal_size();
+	const Size2i target = p_render_data->render_buffers->get_target_size();
+	r_mode = scene->cam_orthogonal ? PrismTrackBRaster::LOD_ORTHOGRAPHIC : PrismTrackBRaster::LOD_PERSPECTIVE;
+	r_scale = 0.5f * Math::abs(scene->cam_projection.columns[1][1]) * float(internal.y) / (threshold * float(target.x));
+}
+
 } // namespace
 
 void PrismTrackBRasterBuffers::configure(RenderSceneBuffersRD *p_render_buffers) {
@@ -174,7 +192,7 @@ Ref<PrismTrackBRasterBuffers> PrismTrackBRaster::_get_buffers(RenderSceneBuffers
 }
 
 // The view-projection Forward+ draws the main view with (RenderSceneDataRD::update_ubo), and last frame's.
-void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z) const {
+void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z, bool p_lod) const {
 	const RenderSceneDataRD *scene = p_render_data->scene_data;
 	Projection view_proj;
 	Projection prev_view_proj;
@@ -216,6 +234,7 @@ void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_
 	const Size2i size = p_render_data->render_buffers->get_internal_size();
 	ubo.viewport_size[0] = size.x;
 	ubo.viewport_size[1] = size.y;
+	lod_view(p_render_data, p_lod, ubo.lod_mode, ubo.lod_scale);
 	RD::get_singleton()->buffer_update(cull_ubos[p_phase], 0, sizeof(ubo), &ubo);
 }
 
@@ -245,7 +264,8 @@ void PrismTrackBRaster::_cull(uint32_t p_phase, RID p_hi_z, uint32_t p_candidate
 			buffer_uniform(6, draw_buffer.rid),
 			buffer_uniform(7, counter_buffer),
 			buffer_uniform(8, mesh_task_buffer),
-			sampled_uniform(9, p_hi_z));
+			sampled_uniform(9, p_hi_z),
+			buffer_uniform(10, p_geometry.meshlet_lods));
 	const RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cull_pipeline);
 	rd->compute_list_bind_uniform_set(list, set, 0);
@@ -295,7 +315,7 @@ void PrismTrackBRaster::_read_back(RID p_buffer, const String &p_path) {
 	RD::get_singleton()->buffer_get_data_async(p_buffer, callable_mp_static(&write_file).bind(p_path));
 }
 
-bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir) {
+bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, bool p_lod, const String &p_dump_dir) {
 	if (!initialized) {
 		return false;
 	}
@@ -310,13 +330,13 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 			_get_buffers(render_buffers)->hi_z_valid = false;
 		}
 		if (!p_dump_dir.is_empty()) {
-			_dump(*_get_buffers(render_buffers).ptr(), depth, 0, p_dump_dir);
+			_dump(*_get_buffers(render_buffers).ptr(), depth, 0, p_render_data, p_lod, p_dump_dir);
 		}
 		return false;
 	}
 	const Ref<PrismTrackBRasterBuffers> buffers = _get_buffers(render_buffers);
 
-	// Every meshlet of every instance, as (instance, meshlet) pairs.
+	// Every meshlet of every LOD level of every instance, as (instance, meshlet) pairs. Culling keeps the cut for the view.
 	candidates.clear();
 	for (uint32_t i = 0; i < instances.size(); i++) {
 		for (uint32_t meshlet = 0; meshlet < instances[i].meshlet_count; meshlet++) {
@@ -342,8 +362,8 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 
 	const uint32_t hi_z_mips = buffers->hi_z_mips.size();
 	// The first phase tests against last frame's pyramid, once there is one.
-	_fill_ubo(p_render_data, 0, candidate_count, hi_z_mips, buffers->hi_z_valid);
-	_fill_ubo(p_render_data, 1, candidate_count, hi_z_mips, true);
+	_fill_ubo(p_render_data, 0, candidate_count, hi_z_mips, buffers->hi_z_valid, p_lod);
+	_fill_ubo(p_render_data, 1, candidate_count, hi_z_mips, true, p_lod);
 	_reset_lists(false);
 
 	const RendererRD::MeshStorage::TrackBBuffers geometry = RendererRD::MeshStorage::get_singleton()->track_b_get_buffers();
@@ -393,13 +413,13 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 
 	if (!p_dump_dir.is_empty()) {
 		rd->texture_get_data_async(buffers->vis_buffer, 0, callable_mp_static(&write_readback).bind(p_dump_dir, "vis", RSG::rasterizer->get_frame_number()));
-		_dump(*buffers.ptr(), depth, candidate_count, p_dump_dir);
+		_dump(*buffers.ptr(), depth, candidate_count, p_render_data, p_lod, p_dump_dir);
 	}
 	return true;
 }
 
 // Forward+'s depth can't be copied from, so the Hi-Z shader's first pass copies it into a texture that can.
-void PrismTrackBRaster::_dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const String &p_dump_dir) {
+void PrismTrackBRaster::_dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const RenderDataRD *p_render_data, bool p_lod, const String &p_dump_dir) {
 	RD *rd = RD::get_singleton();
 	if (p_buffers.depth_copy.is_null()) {
 		RD::TextureFormat format;
@@ -423,6 +443,11 @@ void PrismTrackBRaster::_dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, 
 	raster["width"] = p_buffers.size.x;
 	raster["height"] = p_buffers.size.y;
 	raster["candidates"] = p_candidates;
+	uint32_t lod_mode;
+	float lod_scale;
+	lod_view(p_render_data, p_lod, lod_mode, lod_scale);
+	raster["lod_mode"] = lod_mode;
+	raster["lod_scale"] = lod_scale;
 	write_file(JSON::stringify(raster).to_utf8_buffer(), p_dump_dir.path_join("raster.json"));
 }
 

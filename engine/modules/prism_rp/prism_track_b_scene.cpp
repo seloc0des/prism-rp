@@ -27,7 +27,7 @@ void PrismTrackBScene::clear() {
 
 bool PrismTrackBScene::add_surface(RID p_mesh, uint32_t p_surface_index, void *p_mesh_surface, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, bool p_dynamic) {
 	RendererRD::MeshStorage::TrackBSurfaceRanges ranges;
-	if (!RendererRD::MeshStorage::get_singleton()->track_b_surface_get_ranges(p_mesh_surface, ranges) || ranges.lod0_meshlet_count == 0) {
+	if (!RendererRD::MeshStorage::get_singleton()->track_b_surface_get_ranges(p_mesh_surface, ranges) || ranges.meshlet_count == 0) {
 		return false;
 	}
 	const int32_t material_id = materials.get_index(p_material);
@@ -39,8 +39,7 @@ bool PrismTrackBScene::add_surface(RID p_mesh, uint32_t p_surface_index, void *p
 	RendererRD::MaterialStorage::store_transform(p_transform, instance.world_from_local);
 	RendererRD::MaterialStorage::store_transform(p_prev_transform, instance.prev_world_from_local);
 	instance.meshlet_offset = ranges.meshlet_offset;
-	// Full detail only, until culling picks a level per part of the surface.
-	instance.meshlet_count = ranges.lod0_meshlet_count;
+	instance.meshlet_count = ranges.meshlet_count; // every level; culling picks the cut
 	instance.vertex_base = ranges.vertex_offset;
 	instance.material_id = uint32_t(material_id);
 

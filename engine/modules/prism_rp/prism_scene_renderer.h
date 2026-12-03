@@ -21,6 +21,8 @@ public:
 		String dump_dir;
 		// For tests: Track B stays active but owns no surface, so Forward+ draws them all.
 		bool own_nothing = false;
+		// Off for tests and comparisons: Track B draws every surface at full detail instead of its cluster LOD cut.
+		bool lod = true;
 		PrismTrackBRaster::DebugView debug_view = PrismTrackBRaster::DEBUG_VIEW_OFF;
 	};
 

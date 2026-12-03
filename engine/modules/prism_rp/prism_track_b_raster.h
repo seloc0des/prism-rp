@@ -49,7 +49,8 @@ public:
 		uint32_t enable_cone_cull;
 		uint32_t enable_hiz_cull;
 		float viewport_size[2];
-		uint32_t pad[2];
+		uint32_t lod_mode;
+		float lod_scale;
 	};
 	static_assert(sizeof(VisibilityCullUBO) == 288);
 
@@ -68,6 +69,13 @@ public:
 	};
 	static_assert(sizeof(DebugViewPushConstants) == 16);
 
+	// VisibilityCullUBO::lod_mode, PRISM_LOD_* in visibility_common.glsl.
+	enum LodMode : uint32_t {
+		LOD_OFF,
+		LOD_PERSPECTIVE,
+		LOD_ORTHOGRAPHIC,
+	};
+
 	enum DebugView {
 		DEBUG_VIEW_OFF,
 		DEBUG_VIEW_INSTANCES,
@@ -81,7 +89,8 @@ public:
 	// Culls and draws every instance in p_scene. False when it drew nothing, so the visibility buffer and the uploaded
 	// instances don't belong to this frame. A non-empty p_dump_dir also writes the visibility buffer, the depth and each
 	// phase's visible lists there for tests, read back once the GPU has them.
-	bool render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, const String &p_dump_dir);
+	// p_lod false draws every surface at full detail instead of the cluster LOD cut for the view.
+	bool render(RenderDataRD *p_render_data, const PrismTrackBScene &p_scene, bool p_lod, const String &p_dump_dir);
 	// After Forward+'s opaque pass: colours the pixels Track B drew by instance or meshlet.
 	void render_debug_view(RenderDataRD *p_render_data, DebugView p_view);
 
@@ -119,11 +128,11 @@ private:
 	RID _raster_pipeline(uint32_t p_masked, RD::FramebufferFormatID p_format);
 	Ref<PrismTrackBRasterBuffers> _get_buffers(RenderSceneBuffersRD *p_render_buffers) const;
 
-	void _fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z) const;
+	void _fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z, bool p_lod) const;
 	void _reset_lists(bool p_keep_false_negatives);
 	void _cull(uint32_t p_phase, RID p_hi_z, uint32_t p_candidates, const RendererRD::MeshStorage::TrackBBuffers &p_geometry);
 	void _draw(RID p_framebuffer, bool p_clear, RID p_opaque_set, RID p_masked_set);
 	void _build_hi_z(RID p_depth, const PrismTrackBRasterBuffers &p_buffers);
 	void _read_back(RID p_buffer, const String &p_path);
-	void _dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const String &p_dump_dir);
+	void _dump(PrismTrackBRasterBuffers &p_buffers, RID p_depth, uint32_t p_candidates, const RenderDataRD *p_render_data, bool p_lod, const String &p_dump_dir);
 };

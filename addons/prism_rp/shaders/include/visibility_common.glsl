@@ -54,6 +54,25 @@ struct GpuMeshlet {
 };
 
 // ----------------------------------------------------------------------------
+// 48-byte GpuMeshletLod (std430), one per meshlet at the meshlet's index: the bounds and simplification error of the
+// meshlet's own level and of the coarser level that replaces it, in local space (engine patch 0009's format 2). A
+// parent error of FLT_MAX means nothing replaces the meshlet. Depth 0 is full detail.
+// ----------------------------------------------------------------------------
+struct GpuMeshletLod {
+    vec4  self_sphere;    // xyz = local center, w = radius
+    vec4  parent_sphere;
+    float self_error;
+    float parent_error;
+    uint  depth;
+    uint  _pad0;
+};
+
+// lod_mode in VisibilityCullUBO
+const uint PRISM_LOD_OFF          = 0u; // full detail: depth 0 only
+const uint PRISM_LOD_PERSPECTIVE  = 1u;
+const uint PRISM_LOD_ORTHOGRAPHIC = 2u;
+
+// ----------------------------------------------------------------------------
 // Per-instance scene descriptor (160 bytes, std430)
 // ----------------------------------------------------------------------------
 struct GpuInstance {
@@ -114,8 +133,8 @@ struct VisibilityCullUBO {
     uint  enable_cone_cull;
     uint  enable_hiz_cull;
     vec2  viewport_size;           // pixels of the visibility buffer, for the mesh shader's sample test
-    uint  _pad0;
-    uint  _pad1;
+    uint  lod_mode;                // PRISM_LOD_*
+    float lod_scale;               // 0.5 * projection[1][1] * viewport height / threshold in pixels
 };
 
 // ============================================================================
@@ -206,6 +225,49 @@ bool vis_triangle_misses_samples(vec2 ndc0, vec2 ndc1, vec2 ndc2, vec2 viewport_
     vec2 first = max(ceil(min(min(p0, p1), p2) - (0.5 + PRISM_SAMPLE_CULL_MARGIN)), vec2(0.0));
     vec2 last = min(floor(max(max(p0, p1), p2) + (PRISM_SAMPLE_CULL_MARGIN - 0.5)), viewport_size - 1.0);
     return any(greaterThan(first, last));
+}
+
+// ============================================================================
+// Cluster LOD selection
+// ============================================================================
+
+// What lod_meshlet_selected needs from the view: VisibilityCullUBO's lod_mode and lod_scale, the camera's world position
+// and its near plane distance.
+struct LodView {
+    uint  mode;
+    float scale;
+    vec3  camera;
+    float near;
+};
+
+// A level's simplification error on screen, in units of the threshold: 1 is the threshold. Distance is from the camera
+// to the near side of the level's sphere, at least the near plane, so a camera inside the sphere sees the most error.
+// precise keeps a child's "parent" and its parent's "self", computed from the same bits, bit-identical.
+float lod_projected_error(vec4 local_sphere, float local_error, mat4 world_from_local, float world_scale, LodView view) {
+    if (local_error >= 3.0e38) {
+        return 3.4e38; // nothing replaces this level
+    }
+    precise float error = local_error * world_scale * view.scale;
+    if (view.mode == PRISM_LOD_ORTHOGRAPHIC) {
+        return error;
+    }
+    precise vec3 center = (world_from_local * vec4(local_sphere.xyz, 1.0)).xyz;
+    precise float distance = max(length(center - view.camera) - local_sphere.w * world_scale, view.near);
+    precise float projected = error / distance;
+    return projected;
+}
+
+// True if the meshlet belongs to the cut drawn from this view: its own level's error is at most the threshold and its
+// parent's more. Along any chain from full detail (error 0) to the coarsest level (FLT_MAX) at least one meshlet
+// passes, so the cut has no holes; errors and spheres only grow toward the root, so for a transform without shear,
+// where the largest axis scale (world_scale) bounds how far it stretches, exactly one passes and the cut is unique.
+// Under shear two levels can overlap near the threshold.
+bool lod_meshlet_selected(GpuMeshletLod lod, mat4 world_from_local, float world_scale, LodView view) {
+    if (view.mode == PRISM_LOD_OFF) {
+        return lod.depth == 0u;
+    }
+    return lod_projected_error(lod.self_sphere, lod.self_error, world_from_local, world_scale, view) <= 1.0 &&
+           lod_projected_error(lod.parent_sphere, lod.parent_error, world_from_local, world_scale, view) > 1.0;
 }
 
 // ============================================================================

@@ -73,9 +73,10 @@ Conventions: Godot's depth-corrected projections (reverse-Z, Y flipped for Vulka
 uv = ndc * 0.5 + 0.5); front faces are clockwise on screen; colours are linear Rec.709 throughout (albedo and emissive
 textures through sRGB views), which is what Chronos expects.
 
-Struct sizes (std430 unless noted): `GpuMeshlet` 64, `GpuInstance` 160, `GpuVertexAttributes` 48, `GpuPbrMaterial` 80,
-`VisibilityCullUBO` 288 (std140), `VisibilityShadeUBO` 352 (std140), `VspClipmapLevel` 96 (std140), `VspUniformUBO` 992
-(std140), `VspFrameState` 176. `tests/shader_harness/track_b.py` packs every one of them and is the reference.
+Struct sizes (std430 unless noted): `GpuMeshlet` 64, `GpuMeshletLod` 48, `GpuInstance` 160, `GpuVertexAttributes` 48,
+`GpuPbrMaterial` 80, `VisibilityCullUBO` 288 (std140), `VisibilityShadeUBO` 352 (std140), `VspClipmapLevel` 96
+(std140), `VspUniformUBO` 992 (std140), `VspFrameState` 176. `tests/shader_harness/track_b.py` packs every one of them
+and is the reference.
 
 Material textures:
 
@@ -103,6 +104,16 @@ Visibility buffer:
 - Culling: before each phase reset `counters[0]` and `counters[2]` to 0 and both mesh-task commands to `{0, 1, 1}`;
   before phase 1 also `counters[1]`. List L entry i is at `L * max_visible_meshlets + i`. Size `max_visible_meshlets`
   for the worst case: a full list drops meshlets.
+- Level of detail: the candidates are every meshlet of every LOD level, and binding 10 holds each meshlet's
+  `GpuMeshletLod` at its index in the meshlet buffer. Phase 1 keeps a meshlet when `lod_meshlet_selected` says it's in
+  the cut for the view: its own level's projected error is at most 1 and its parent's more, where projected error is
+  `error * scale * lod_scale / max(distance to the sphere's near side, near)` (orthographic: no division). Fill
+  `lod_scale` with `0.5 * projection[1][1] * internal height / (threshold * output width)` for a threshold that is a
+  fraction of the output width, as Godot's `screen_mesh_lod_threshold` is: error is measured in internal pixels, as
+  Forward+'s mesh LOD measures it. `lod_mode` `PRISM_LOD_OFF` keeps depth 0 only: full
+  detail. Phase 2 re-tests only what phase 1 kept. Any other pass that walks a surface's meshlets itself, such as
+  `vsp_cull_meshlets` once it's wired, has to apply the same selection, or it draws every level on top of the others;
+  for shadows, against the shadow view's error.
 - Mesh path: each list's mesh-task command is `(min(n, 64), rows, 1)` for n visible meshlets, rows of
   `PRISM_MESH_DISPATCH_WIDTH` (64), since Vulkan guarantees only 65,535 workgroups along an axis. Bind the cull
   counters at binding 10 too: the last row's spare workgroups read them and draw nothing.

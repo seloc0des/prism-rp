@@ -75,6 +75,10 @@ RendererSceneRenderRD *scene_renderer_factory() {
 			options.dump_dir = argument.trim_prefix("--prism-trackb-dump=");
 		} else if (argument == "--prism-trackb-own=none") {
 			options.own_nothing = true;
+		} else if (argument == "--prism-trackb-lod=off") {
+			options.lod = false;
+		} else if (argument.begins_with("--prism-trackb-lod=")) {
+			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb-lod=off.");
 		} else if (argument == "--prism-trackb-view=instances") {
 			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_INSTANCES;
 		} else if (argument == "--prism-trackb-view=meshlets") {
