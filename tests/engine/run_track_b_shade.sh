@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks Track B's normal_roughness resolve and its shading pass on the custom editor binary, with the Vulkan
-# validation layers on. Builds a throwaway project around track_b_shade.gd, imports a .glb with Track B meshlets,
+# validation layers on, synchronization validation included. Builds a throwaway project around track_b_shade.gd, imports a .glb with Track B meshlets,
 # renders the scene with Track B owning nothing (Forward+'s own buffers) and with Track B forced on, and hands both
 # dumps to check_track_b_shade.py. Prints TRACK_B_SHADE_TEST: PASS or FAIL.
 #
@@ -20,6 +20,9 @@ trap 'rm -rf "$WORK"' EXIT
 PROJECT="$WORK/project"
 LOG="$WORK/log"
 source "$DIR/godot_runs.sh"
+# Synchronization validation too: lavapipe runs the passes one after another, so a missing barrier (the indirect
+# dispatches once read their arguments before the classify pass had written them) never shows in its output.
+export VK_LAYER_ENABLES="${VK_LAYER_ENABLES-VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT}"
 
 mkdir -p "$PROJECT"
 cp "$DIR/meshlet_import.gd" "$DIR/track_b_shade.gd" "$PROJECT/"
