@@ -32,7 +32,7 @@ index d9ab1b77..2f2d33cb 100644
  			GLuint vertex_buffer = 0;
  			GLuint vertex_array = 0;
 diff --git a/editor/import/3d/resource_importer_scene.cpp b/editor/import/3d/resource_importer_scene.cpp
-index c407bfb8..9e6d8492 100644
+index c407bfb8..1442952c 100644
 --- a/editor/import/3d/resource_importer_scene.cpp
 +++ b/editor/import/3d/resource_importer_scene.cpp
 @@ -59,6 +59,7 @@
@@ -43,31 +43,35 @@ index c407bfb8..9e6d8492 100644
  #include "scene/resources/resource_format_text.h"
  
  void EditorSceneFormatImporter::get_extensions(List<String> *r_extensions) const {
-@@ -288,6 +289,17 @@ int ResourceImporterScene::get_format_version() const {
+@@ -288,6 +289,19 @@ int ResourceImporterScene::get_format_version() const {
  	return 1;
  }
  
-+// Prism RP: the module's import plugin bakes Track B data into imported meshes, and import() records its format in the
-+// file's metadata. When the format changes, so does this string and with it the importers' settings hash, so the
-+// editor's first scan asks every scene whether its import is still valid, and one baked in an older format isn't.
++// Prism RP: the module's import plugin bakes Track B data into imported meshes, and import() records its format and
++// builder revision in the file's metadata. When either changes, so does this string and with it the importers' settings
++// hash, so the editor's first scan asks every scene whether its import is still valid, and one baked by an older format
++// or builder isn't.
 +String ResourceImporterScene::get_import_settings_string() const {
-+	return "prism_track_b=" + itos(RenderingServerTypes::TrackBDataHeader::VERSION);
++	return vformat("prism_track_b=%d.%d", RenderingServerTypes::TrackBDataHeader::VERSION, RenderingServerTypes::TrackBDataHeader::BUILDER_REVISION);
 +}
 +
 +bool ResourceImporterScene::are_import_settings_valid(const String &p_path, const Dictionary &p_meta) const {
-+	return int(p_meta.get("prism_track_b", 1)) == int(RenderingServerTypes::TrackBDataHeader::VERSION);
++	return int(p_meta.get("prism_track_b", 1)) == int(RenderingServerTypes::TrackBDataHeader::VERSION) &&
++			int(p_meta.get("prism_track_b_builder", 1)) == int(RenderingServerTypes::TrackBDataHeader::BUILDER_REVISION);
 +}
 +
  bool ResourceImporterScene::get_option_visibility(const String &p_path, const String &p_option, const HashMap<StringName, Variant> &p_options) const {
  	if (p_option.begins_with("mesh_library/")) {
  		return _scene_import_type == "MeshLibrary";
-@@ -3200,6 +3212,12 @@ Error ResourceImporterScene::_check_resource_save_paths(ResourceUID::ID p_source
+@@ -3200,6 +3214,14 @@ Error ResourceImporterScene::_check_resource_save_paths(ResourceUID::ID p_source
  Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p_source_file, const String &p_save_path, const HashMap<StringName, Variant> &p_options, List<String> *r_platform_variants, List<String> *r_gen_files, Variant *r_metadata) {
  	const String &src_path = p_source_file;
  
 +	if (r_metadata) {
 +		Dictionary metadata;
-+		metadata["prism_track_b"] = RenderingServerTypes::TrackBDataHeader::VERSION; // Prism RP: see are_import_settings_valid().
++		// Prism RP: see are_import_settings_valid().
++		metadata["prism_track_b"] = RenderingServerTypes::TrackBDataHeader::VERSION;
++		metadata["prism_track_b_builder"] = RenderingServerTypes::TrackBDataHeader::BUILDER_REVISION;
 +		*r_metadata = metadata;
 +	}
 +
@@ -603,10 +607,10 @@ index d2b235f8..ad04830a 100644
  		d["material"] = sd.material;
  	}
 diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
-index 8dab2c28..cf300e8b 100644
+index 8dab2c28..84785bbd 100644
 --- a/servers/rendering/rendering_server_types.h
 +++ b/servers/rendering/rendering_server_types.h
-@@ -108,7 +108,38 @@ struct SurfaceData {
+@@ -108,7 +108,41 @@ struct SurfaceData {
  	Vector4 uv_scale;
  
  	RID material;
@@ -626,6 +630,9 @@ index 8dab2c28..cf300e8b 100644
 +// follow, ordered by depth.
 +struct TrackBDataHeader {
 +	static constexpr uint32_t VERSION = 2;
++	// The import plugin's builder revision: bumped when it bakes different data in the same format, so imports redo it.
++	// 2: normals weigh twice as much in the cluster LOD simplifier's error.
++	static constexpr uint32_t BUILDER_REVISION = 2;
 +	static constexpr uint32_t MESHLET_STRIDE = 64;
 +	static constexpr uint32_t LOD_STRIDE = 48;
 +	static constexpr uint32_t POSITION_STRIDE = 16;

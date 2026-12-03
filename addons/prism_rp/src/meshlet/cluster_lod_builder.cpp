@@ -203,7 +203,11 @@ ClusterLodData build_cluster_lod(const LodInput &p_input, const LodSettings &p_s
 
     std::vector<float> attributes;
     const size_t attribute_stride = interleave_attributes(p_input, attributes);
-    const float normal_weights[3] = { 0.5f, 0.5f, 0.5f };
+    // Normal changes count in a level's error, so coarse levels keep their triangles where shading would change. At
+    // Gate 3's viewpoint through TAA, 1.0 holds FLIP's 99th percentile against full detail under 0.1 (0.5 gave 0.12) for
+    // about 12% more drawn meshlets, cheaper than halving the threshold. Changing it means bumping
+    // TrackBDataHeader::BUILDER_REVISION (engine/patches/0009), so imports redo their hierarchies.
+    const float normal_weights[3] = { 1.0f, 1.0f, 1.0f };
 
     clodMesh mesh = {};
     mesh.indices = p_input.indices;
