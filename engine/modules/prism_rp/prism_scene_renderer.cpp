@@ -113,7 +113,7 @@ PrismTrackBShade::Inputs PrismSceneRenderer::_shade_inputs(RenderDataRD *p_rende
 }
 
 void PrismSceneRenderer::_track_b_render_geometry(RenderDataRD *p_render_data) {
-	track_b_drew = track_b_raster.render(p_render_data, track_b_scene, options.dump_dir);
+	track_b_drew = track_b_raster.render(p_render_data, track_b_scene, options.lod, options.dump_dir);
 	track_b_shade.resolve(p_render_data, track_b_scene, _shade_inputs(p_render_data), best_fit_normal.texture, !options.dump_dir.is_empty());
 	if (!options.dump_dir.is_empty()) {
 		_write_dump();

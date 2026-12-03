@@ -56,8 +56,8 @@ struct ClusterLodData {
     uint32_t lod0_meshlet_count = 0;
 };
 
-// Track B's GPU records, as engine patch 0009's TrackBDataHeader describes them. GpuMeshlet matches visibility_common.glsl;
-// GpuMeshletLod gets its shader twin when culling reads it. The import plugin and the GDExtension's PrismMeshletBuilder both pack through these, so
+// Track B's GPU records, as engine patch 0009's TrackBDataHeader describes them, matching visibility_common.glsl's
+// GpuMeshlet and GpuMeshletLod. The import plugin and the GDExtension's PrismMeshletBuilder both pack through these, so
 // the two agree byte for byte.
 struct GpuMeshlet {
     uint32_t vertex_offset, triangle_offset, vertex_count, triangle_count;

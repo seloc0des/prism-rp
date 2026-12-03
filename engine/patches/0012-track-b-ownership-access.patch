@@ -65,10 +65,10 @@ index 2397824f..d8a30de2 100644
  		StringName albedo;
  		StringName specular;
 diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-index cb1027c1..cbb92826 100644
+index cb1027c1..93d2890d 100644
 --- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
 +++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-@@ -761,6 +761,40 @@ public:
+@@ -761,6 +761,42 @@ public:
  	// Prism RP: the Track B renderer calls this when it's active, before any mesh loads. Without it nothing is
  	// uploaded, the editor keeps the data only to save it, and a build without the editor drops it on load.
  	void track_b_enable_uploads() { track_b_uploads.set(); }
@@ -96,13 +96,15 @@ index cb1027c1..cbb92826 100644
 +	// until the first upload.
 +	struct TrackBBuffers {
 +		RID meshlets;
++		RID meshlet_lods; // One LOD record per meshlet, at the meshlet's index.
 +		RID meshlet_vertices;
 +		RID meshlet_triangles;
 +		RID positions;
 +		RID attributes;
 +	};
 +	TrackBBuffers track_b_get_buffers() const {
-+		return { track_b_pools[TRACK_B_POOL_MESHLETS].buffers[0], track_b_pools[TRACK_B_POOL_MESHLET_VERTICES].buffers[0],
++		return { track_b_pools[TRACK_B_POOL_MESHLETS].buffers[0], track_b_pools[TRACK_B_POOL_MESHLETS].buffers[1],
++			track_b_pools[TRACK_B_POOL_MESHLET_VERTICES].buffers[0],
 +			track_b_pools[TRACK_B_POOL_MESHLET_TRIANGLES].buffers[0], track_b_pools[TRACK_B_POOL_VERTICES].buffers[0],
 +			track_b_pools[TRACK_B_POOL_VERTICES].buffers[1] };
 +	}
@@ -110,7 +112,7 @@ index cb1027c1..cbb92826 100644
  	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
  	bool _multimesh_uses_motion_vectors(RID p_multimesh);
 diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
-index 128eaf6b..996c9b1d 100644
+index cf300e8b..cfdf7a48 100644
 --- a/servers/rendering/rendering_server_types.h
 +++ b/servers/rendering/rendering_server_types.h
 @@ -141,6 +141,28 @@ struct TrackBDataHeader {

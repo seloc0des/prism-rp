@@ -258,8 +258,8 @@ func _expect_owned(label: String, instance: MeshInstance3D, surface: int, materi
 		"material": str(material.get_rid().get_id()),
 		"basis_and_origin": [t.basis.x.x, t.basis.x.y, t.basis.x.z, t.basis.y.x, t.basis.y.y, t.basis.y.z,
 				t.basis.z.x, t.basis.z.y, t.basis.z.z, t.origin.x, t.origin.y, t.origin.z],
-		# Track B draws full detail until culling picks a level: the header's full-detail meshlet count.
-		"meshlet_count": data.decode_u32(16),
+		# Every level's meshlets are culling candidates: the header's whole meshlet count.
+		"meshlet_count": data.decode_u32(4),
 		"vertex_count": vertex_bytes / (16 + 48),
 		"flags": flags,
 		"material_values": factors,

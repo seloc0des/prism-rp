@@ -1067,6 +1067,18 @@ State on 2026-11-20:
   `metadata={"prism_track_b": 2}` into each scene's .import file and change its settings string with the format,
   which makes Godot's first scan check every scene. Stock 4.7.2 ignores the metadata. The stress meshes' bush carries
   a glTF alpha-mask material, as real foliage would, so its import keeps full detail.
+- Cluster LOD, step 4 of 7: Track B draws the cut. Every meshlet of every level is a culling candidate, and the first
+  phase keeps those whose own level's error projects to at most Godot's LOD threshold (`Viewport.mesh_lod_threshold`,
+  1 pixel by default, measured in internal pixels as Forward+'s mesh LOD measures it) and whose parent's projects to
+  more. `--prism-trackb-lod=off`
+  and a threshold of 0 draw full detail. `tests/shader_harness` checks that each LOD chain draws exactly one level at
+  600 distances and scales, a rule off by 2% included; `tests/engine/run_track_b_lod.sh` draws a bumpy terrain and a
+  sphere at a coarse threshold and checks the cut mixes levels, leaves no hole and covers what full detail covers. At
+  the gate viewpoint on the 4060 Ti, culling, raster and Hi-Z take 0.84 ms against 1.38 at full detail (117 FPS
+  against 109, Lumina off), drawing 25,400 meshlets in the first phase against 75,600: 7,700 opaque, down from
+  57,900, and 17,700 for the bushes, which keep full detail. Gate 3's 0.65 ms is still missed, by the bushes alone:
+  the scene without them takes 0.30 ms, with opaque bushes 0.77 and with bushes a third the size 0.48, so their cost,
+  about 0.53 ms, is two thirds the fill of 2,000 overlapping cards per bush and a third their geometry.
 - CI (`.github/workflows/engine.yml`) builds the Linux editor and four templates, and runs the lavapipe tests for each
   patch, for the material shading dispatch and for the benchmark scenes, which it boots with Track B off, on Auto and
   forced on.
