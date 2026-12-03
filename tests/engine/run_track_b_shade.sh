@@ -22,7 +22,12 @@ LOG="$WORK/log"
 source "$DIR/godot_runs.sh"
 # Synchronization validation too: lavapipe runs the passes one after another, so a missing barrier (the indirect
 # dispatches once read their arguments before the classify pass had written them) never shows in its output.
-export VK_LAYER_ENABLES="${VK_LAYER_ENABLES-VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT}"
+# Through a vk_layer_settings.txt, which every layer version reads, unlike its environment variables.
+if [[ -z "${VK_LAYER_SETTINGS_PATH:-}" ]]; then
+  printf '%s\n' "khronos_validation.validate_sync = true" \
+    "khronos_validation.enables = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" > "$WORK/vk_layer_settings.txt"
+  export VK_LAYER_SETTINGS_PATH="$WORK"
+fi
 
 mkdir -p "$PROJECT"
 cp "$DIR/meshlet_import.gd" "$DIR/track_b_shade.gd" "$PROJECT/"
