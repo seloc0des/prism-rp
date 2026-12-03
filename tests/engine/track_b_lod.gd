@@ -9,6 +9,7 @@ extends Node
 #   --make-glb=<path>     write the meshes to a .glb and quit.
 #   --threshold=<pixels>  the viewport's mesh_lod_threshold (default 1): larger draws coarser levels.
 #   --meshes=<path>       write each mesh's RID with its meshlet counts (every level, full detail) as JSON.
+#   --screenshot=<path>   save the last frame as raw RGBA8 rows.
 # Prints TRACK_B_LOD: DONE when it's finished.
 
 const SETTLE_FRAMES := 8
@@ -45,6 +46,10 @@ func _ready() -> void:
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 
+	if args.has("screenshot"):
+		var image := get_viewport().get_texture().get_image()
+		image.convert(Image.FORMAT_RGBA8)
+		FileAccess.open(args["screenshot"], FileAccess.WRITE).store_buffer(image.get_data())
 	if args.has("meshes"):
 		var counts := {}
 		for mesh_name: String in ["Terrain", "Sphere"]:

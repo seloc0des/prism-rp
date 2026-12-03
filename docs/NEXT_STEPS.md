@@ -999,8 +999,8 @@ State on 2026-11-20:
   Forward+'s normal_roughness for them, in Godot's own encoding, so SSAO, SSIL, SSR and Lumina see the surfaces.
   After the opaque pass it writes their colour and velocity. The colour is a placeholder until Gate 4's lighting: the
   first directional light through Godot's Burley and Schlick-GGX terms without shadows, a flat ambient, emission,
-  and Forward+'s fog and volumetric fog (not aerial perspective). `--prism-trackb-view=instances` or `meshlets` paints
-  the owned surfaces by instance or meshlet instead. Track B leaves a view to Forward+ when its buffers can't be
+  and Forward+'s fog and volumetric fog (not aerial perspective). `--prism-trackb-view=instances`, `meshlets` or `lod` paints
+  the owned surfaces by instance, meshlet or LOD level instead. Track B leaves a view to Forward+ when its buffers can't be
   written from compute shaders, and under FSR2 or MetalFX, which take velocity only from what moved.
   `tests/engine/run_track_b_raster.sh` checks the visibility buffer pixel by pixel against Forward+ drawing the same
   scene, the depth against Forward+'s for the same surfaces, that a sphere behind a wall gets no meshlet drawn, and

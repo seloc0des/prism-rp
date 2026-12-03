@@ -83,8 +83,10 @@ RendererSceneRenderRD *scene_renderer_factory() {
 			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_INSTANCES;
 		} else if (argument == "--prism-trackb-view=meshlets") {
 			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_MESHLETS;
+		} else if (argument == "--prism-trackb-view=lod") {
+			options.debug_view = PrismTrackBRaster::DEBUG_VIEW_LOD;
 		} else if (argument.begins_with("--prism-trackb-view=") || argument.begins_with("--prism-trackb-own=")) {
-			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb-view=instances or meshlets, or --prism-trackb-own=none.");
+			WARN_PRINT("[Prism RP] Ignoring " + argument + ", expected --prism-trackb-view=instances, meshlets or lod, or --prism-trackb-own=none.");
 		} else if (argument == "--prism-trackb=off") {
 			mode = TRACK_B_OFF;
 			source = "command line";

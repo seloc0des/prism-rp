@@ -9,6 +9,7 @@ sphere.
   with it off, every surface draws only full detail.
 - Nothing goes missing: the pixels the LOD cut covers match full detail's but for a thin band along silhouettes.
 - The culler's LOD scale is the one the camera and the threshold give.
+- The LOD debug view paints every full-detail meshlet one colour, and coarser meshlets others.
 
 Run with --help for the arguments. Exits 0 and prints PASS, or prints each failure and exits 1.
 """
@@ -93,7 +94,44 @@ def drawn_levels(dump: Path, only: str | None = None) -> tuple[int, int]:
     return full, coarse
 
 
-def check(lod: Path, off: Path) -> list[str]:
+def check_lod_view(view: Path, shot: Path, failures: list[str]) -> None:
+    """Per mesh: its full-detail pixels share one colour, and its coarser pixels avoid it. The scene is unshaded and
+    without anti-aliasing, so the colours are exact."""
+    meshes = json.loads((view / "meshes.json").read_text())
+    raster = json.loads((view / "raster.json").read_text())
+    width, height = raster["width"], raster["height"]
+    shot_bytes = shot.read_bytes()
+    if len(shot_bytes) != width * height * 4:
+        failures.append(f"the LOD view's screenshot is {len(shot_bytes)} bytes, the {width}x{height} view needs {width * height * 4}")
+        return
+    vis = np.frombuffer((view / "vis.bin").read_bytes(), dtype="<u4")[: width * height * 2].reshape(height, width, 2)
+    image = np.frombuffer(shot_bytes, dtype=np.uint8).reshape(height, width, 4)[..., :3]
+    scene = json.loads((view / "scene.json").read_text())
+    entries = [meshes[entry["mesh"]] for entry in scene["instances"]]
+    covered = vis[..., 0] != EMPTY
+    instance = np.where(covered, np.minimum(vis[..., 0], len(entries) - 1), 0)
+    lod0 = np.array([entry["lod0"] for entry in entries])
+    full = covered & ((vis[..., 1] >> 8) < lod0[instance])
+    if not full.any() or not (covered & ~full).any():
+        failures.append(f"the LOD view has {full.sum()} full-detail and {(covered & ~full).sum()} coarser pixels")
+        return
+    # Full detail has one colour across the scene, and no mesh's coarser pixels may take it.
+    colors, counts = np.unique(image[full], axis=0, return_counts=True)
+    full_color = colors[np.argmax(counts)]
+    for name in sorted({entry["name"] for entry in entries}):
+        mine = covered & np.isin(instance, [i for i, entry in enumerate(entries) if entry["name"] == name])
+        mine_full, mine_coarse = mine & full, mine & ~full
+        shared = np.all(image[mine_full] == full_color, axis=-1).mean() if mine_full.any() else 1.0
+        taken = np.all(image[mine_coarse] == full_color, axis=-1).mean() if mine_coarse.any() else 0.0
+        print(f"LOD view: {name}: {shared:.1%} of {mine_full.sum()} full-detail pixels and {taken:.1%} of "
+              f"{mine_coarse.sum()} coarser pixels are {full_color.tolist()}")
+        if shared < 0.999:
+            failures.append(f"the LOD view paints {1 - shared:.1%} of {name}'s full-detail pixels another colour")
+        if taken > 0.001:
+            failures.append(f"the LOD view paints {taken:.1%} of {name}'s coarser pixels full detail's colour")
+
+
+def check(lod: Path, off: Path, view: Path, view_shot: Path) -> list[str]:
     failures = []
     for name, dump in (("LOD", lod), ("full detail", off)):
         holes = enclosed_empty_pixels(coverage(dump))
@@ -122,6 +160,7 @@ def check(lod: Path, off: Path) -> list[str]:
         failures.append(f"the culler's LOD mode and scale are {raster['lod_mode']} and {raster['lod_scale']}")
     if json.loads((off / "raster.json").read_text())["lod_mode"] != 0:
         failures.append("with --prism-trackb-lod=off the culler's LOD mode isn't off")
+    check_lod_view(view, view_shot, failures)
     changed = np.count_nonzero(lod_covered != off_covered) / max(np.count_nonzero(off_covered), 1)
     print(f"coverage changed on {changed:.2%} of full detail's pixels")
     if changed > MAX_COVERAGE_CHANGE:
@@ -133,8 +172,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lod", type=Path, required=True, help="the dump with LOD on, holding its meshes.json")
     parser.add_argument("--off", type=Path, required=True, help="the dump with --prism-trackb-lod=off, likewise")
+    parser.add_argument("--view", type=Path, required=True, help="the dump with --prism-trackb-view=lod, likewise")
+    parser.add_argument("--view-shot", type=Path, required=True, help="that run's --screenshot")
     args = parser.parse_args()
-    failures = check(args.lod, args.off)
+    failures = check(args.lod, args.off, args.view, args.view_shot)
     for failure in failures:
         print(f"FAIL: {failure}")
     if failures:
