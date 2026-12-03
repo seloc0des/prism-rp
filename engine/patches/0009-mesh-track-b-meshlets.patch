@@ -1,5 +1,5 @@
 diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
-index 420702a..67577bd 100644
+index 420702a2..67577bdd 100644
 --- a/drivers/gles3/storage/mesh_storage.cpp
 +++ b/drivers/gles3/storage/mesh_storage.cpp
 @@ -357,6 +357,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
@@ -19,7 +19,7 @@ index 420702a..67577bd 100644
  	return sd;
  }
 diff --git a/drivers/gles3/storage/mesh_storage.h b/drivers/gles3/storage/mesh_storage.h
-index d9ab1b7..2f2d33c 100644
+index d9ab1b77..2f2d33cb 100644
 --- a/drivers/gles3/storage/mesh_storage.h
 +++ b/drivers/gles3/storage/mesh_storage.h
 @@ -117,6 +117,8 @@ struct Mesh {
@@ -31,8 +31,64 @@ index d9ab1b7..2f2d33c 100644
  		struct BlendShape {
  			GLuint vertex_buffer = 0;
  			GLuint vertex_array = 0;
+diff --git a/editor/import/3d/resource_importer_scene.cpp b/editor/import/3d/resource_importer_scene.cpp
+index c407bfb8..9e6d8492 100644
+--- a/editor/import/3d/resource_importer_scene.cpp
++++ b/editor/import/3d/resource_importer_scene.cpp
+@@ -59,6 +59,7 @@
+ #include "scene/resources/bone_map.h"
+ #include "scene/resources/packed_scene.h"
+ #include "scene/resources/physics_material.h"
++#include "servers/rendering/rendering_server_types.h"
+ #include "scene/resources/resource_format_text.h"
+ 
+ void EditorSceneFormatImporter::get_extensions(List<String> *r_extensions) const {
+@@ -288,6 +289,17 @@ int ResourceImporterScene::get_format_version() const {
+ 	return 1;
+ }
+ 
++// Prism RP: the module's import plugin bakes Track B data into imported meshes, and import() records its format in the
++// file's metadata. When the format changes, so does this string and with it the importers' settings hash, so the
++// editor's first scan asks every scene whether its import is still valid, and one baked in an older format isn't.
++String ResourceImporterScene::get_import_settings_string() const {
++	return "prism_track_b=" + itos(RenderingServerTypes::TrackBDataHeader::VERSION);
++}
++
++bool ResourceImporterScene::are_import_settings_valid(const String &p_path, const Dictionary &p_meta) const {
++	return int(p_meta.get("prism_track_b", 1)) == int(RenderingServerTypes::TrackBDataHeader::VERSION);
++}
++
+ bool ResourceImporterScene::get_option_visibility(const String &p_path, const String &p_option, const HashMap<StringName, Variant> &p_options) const {
+ 	if (p_option.begins_with("mesh_library/")) {
+ 		return _scene_import_type == "MeshLibrary";
+@@ -3200,6 +3212,12 @@ Error ResourceImporterScene::_check_resource_save_paths(ResourceUID::ID p_source
+ Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p_source_file, const String &p_save_path, const HashMap<StringName, Variant> &p_options, List<String> *r_platform_variants, List<String> *r_gen_files, Variant *r_metadata) {
+ 	const String &src_path = p_source_file;
+ 
++	if (r_metadata) {
++		Dictionary metadata;
++		metadata["prism_track_b"] = RenderingServerTypes::TrackBDataHeader::VERSION; // Prism RP: see are_import_settings_valid().
++		*r_metadata = metadata;
++	}
++
+ 	Ref<EditorSceneFormatImporter> importer;
+ 	String ext = src_path.get_extension().to_lower();
+ 
+diff --git a/editor/import/3d/resource_importer_scene.h b/editor/import/3d/resource_importer_scene.h
+index aee97bcb..e74c96dd 100644
+--- a/editor/import/3d/resource_importer_scene.h
++++ b/editor/import/3d/resource_importer_scene.h
+@@ -255,6 +255,8 @@ public:
+ 	virtual String get_save_extension() const override;
+ 	virtual String get_resource_type() const override;
+ 	virtual int get_format_version() const override;
++	virtual String get_import_settings_string() const override; // Prism RP
++	virtual bool are_import_settings_valid(const String &p_path, const Dictionary &p_meta) const override; // Prism RP
+ 
+ 	virtual int get_preset_count() const override;
+ 	virtual String get_preset_name(int p_idx) const override;
 diff --git a/scene/resources/mesh.cpp b/scene/resources/mesh.cpp
-index 383c28f..ce55d38 100644
+index 383c28fc..ce55d384 100644
 --- a/scene/resources/mesh.cpp
 +++ b/scene/resources/mesh.cpp
 @@ -1557,6 +1557,11 @@ Array ArrayMesh::_get_surfaces() const {
@@ -59,7 +115,7 @@ index 383c28f..ce55d38 100644
  		if (d.has("material")) {
  			material = d["material"];
 diff --git a/servers/rendering/dummy/storage/mesh_storage.h b/servers/rendering/dummy/storage/mesh_storage.h
-index 04ba8cd..3a5e893 100644
+index 04ba8cd8..3a5e8935 100644
 --- a/servers/rendering/dummy/storage/mesh_storage.h
 +++ b/servers/rendering/dummy/storage/mesh_storage.h
 @@ -96,6 +96,7 @@ public:
@@ -71,15 +127,16 @@ index 04ba8cd..3a5e893 100644
  	}
  
 diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
-index b5c69b4..bda51bd 100644
+index b5c69b44..31f7469b 100644
 --- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
 +++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
-@@ -47,6 +47,16 @@ MeshStorage::MeshStorage() {
+@@ -47,6 +47,17 @@ MeshStorage::MeshStorage() {
  
  	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
  
 +	using TrackBHeader = RenderingServerTypes::TrackBDataHeader;
 +	track_b_pools[TRACK_B_POOL_MESHLETS].strides[0] = TrackBHeader::MESHLET_STRIDE;
++	track_b_pools[TRACK_B_POOL_MESHLETS].strides[1] = TrackBHeader::LOD_STRIDE;
 +	track_b_pools[TRACK_B_POOL_MESHLET_VERTICES].strides[0] = sizeof(uint32_t);
 +	track_b_pools[TRACK_B_POOL_MESHLET_TRIANGLES].strides[0] = sizeof(uint32_t);
 +	track_b_pools[TRACK_B_POOL_VERTICES].strides[0] = TrackBHeader::POSITION_STRIDE;
@@ -91,7 +148,7 @@ index b5c69b4..bda51bd 100644
  	//default rd buffers
  	{
  		Vector<uint8_t> buffer;
-@@ -197,6 +207,14 @@ MeshStorage::~MeshStorage() {
+@@ -197,6 +208,14 @@ MeshStorage::~MeshStorage() {
  
  	RD::get_singleton()->free_rid(default_rd_storage_buffer);
  
@@ -106,7 +163,7 @@ index b5c69b4..bda51bd 100644
  	singleton = nullptr;
  }
  
-@@ -442,6 +460,22 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
+@@ -442,6 +461,22 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
  
  	s->uv_scale = new_surface.uv_scale;
  
@@ -129,7 +186,7 @@ index b5c69b4..bda51bd 100644
  	if (mesh->blend_shape_count > 0) {
  		s->blend_shape_buffer = RD::get_singleton()->storage_buffer_create(new_surface.blend_shape_data.size(), new_surface.blend_shape_data);
  		s->blend_shape_buffer_size = new_surface.blend_shape_data.size();
-@@ -545,9 +579,237 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
+@@ -545,9 +580,265 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
  		RD::get_singleton()->free_rid(s.blend_shape_buffer);
  	}
  
@@ -160,7 +217,10 @@ index b5c69b4..bda51bd 100644
 +	if (header.meshlet_count == 0 || p_vertex_count == 0) {
 +		return "it has no meshlets";
 +	}
-+	const uint64_t expected_size = sizeof(Header) + uint64_t(header.meshlet_count) * Header::MESHLET_STRIDE +
++	if (header.lod0_meshlet_count == 0 || header.lod0_meshlet_count > header.meshlet_count) {
++		return "its full-detail meshlet count is out of range";
++	}
++	const uint64_t expected_size = sizeof(Header) + uint64_t(header.meshlet_count) * (Header::MESHLET_STRIDE + Header::LOD_STRIDE) +
 +			(uint64_t(header.meshlet_vertex_count) + header.meshlet_triangle_count) * sizeof(uint32_t) +
 +			uint64_t(p_vertex_count) * (Header::POSITION_STRIDE + Header::ATTRIBUTE_STRIDE);
 +	if (uint64_t(p_data.size()) != expected_size) {
@@ -168,7 +228,8 @@ index b5c69b4..bda51bd 100644
 +	}
 +
 +	const uint8_t *meshlets = p_data.ptr() + sizeof(Header);
-+	const uint32_t *meshlet_vertices = reinterpret_cast<const uint32_t *>(meshlets + uint64_t(header.meshlet_count) * Header::MESHLET_STRIDE);
++	const uint8_t *lods = meshlets + uint64_t(header.meshlet_count) * Header::MESHLET_STRIDE;
++	const uint32_t *meshlet_vertices = reinterpret_cast<const uint32_t *>(lods + uint64_t(header.meshlet_count) * Header::LOD_STRIDE);
 +	const uint32_t *meshlet_triangles = meshlet_vertices + header.meshlet_vertex_count;
 +	for (uint32_t i = 0; i < header.meshlet_count; i++) {
 +		uint32_t m[4]; // vertex_offset, triangle_offset, vertex_count, triangle_count
@@ -190,6 +251,27 @@ index b5c69b4..bda51bd 100644
 +		if (meshlet_vertices[i] >= p_vertex_count) {
 +			return "a meshlet vertex points past the surface's vertices";
 +		}
++	}
++	// Culling picks one level per part of the surface by comparing these, so a NaN, a negative error or a parent finer
++	// than its child would draw parts twice or not at all.
++	uint32_t previous_depth = 0;
++	for (uint32_t i = 0; i < header.meshlet_count; i++) {
++		float f[10]; // self sphere, parent sphere, self error, parent error
++		uint32_t depth;
++		memcpy(f, lods + uint64_t(i) * Header::LOD_STRIDE, sizeof(f));
++		memcpy(&depth, lods + uint64_t(i) * Header::LOD_STRIDE + sizeof(f), sizeof(depth));
++		for (int k = 0; k < 10; k++) {
++			if (!Math::is_finite(f[k])) {
++				return "a meshlet's LOD bounds aren't finite";
++			}
++		}
++		if (f[3] < 0.0f || f[7] < 0.0f || f[8] < 0.0f || f[9] < f[8]) {
++			return "a meshlet's LOD bounds are negative or its parent's error is under its own";
++		}
++		if ((depth == 0) != (i < header.lod0_meshlet_count) || depth < previous_depth) {
++			return "the meshlets aren't ordered full detail first, then by depth";
++		}
++		previous_depth = depth;
 +	}
 +	return nullptr;
 +}
@@ -286,6 +368,9 @@ index b5c69b4..bda51bd 100644
 +	RD *rd = RD::get_singleton();
 +	const TrackBRange *ranges = p_surface->ranges;
 +	rd->buffer_update(track_b_pools[TRACK_B_POOL_MESHLETS].buffers[0], ranges[TRACK_B_POOL_MESHLETS].offset * Header::MESHLET_STRIDE, meshlets.size(), meshlets.ptr());
++	const uint32_t lods_size = header.meshlet_count * Header::LOD_STRIDE;
++	rd->buffer_update(track_b_pools[TRACK_B_POOL_MESHLETS].buffers[1], ranges[TRACK_B_POOL_MESHLETS].offset * Header::LOD_STRIDE, lods_size, src);
++	src += lods_size;
 +	for (int i = TRACK_B_POOL_MESHLET_VERTICES; i < TRACK_B_POOL_MAX; i++) {
 +		const TrackBPool &pool = track_b_pools[i];
 +		for (uint32_t b = 0; b < pool.buffer_count; b++) {
@@ -367,7 +452,7 @@ index b5c69b4..bda51bd 100644
  int MeshStorage::mesh_get_blend_shape_count(RID p_mesh) const {
  	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
  	ERR_FAIL_NULL_V(mesh, -1);
-@@ -683,6 +945,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int
+@@ -683,6 +974,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int
  		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
  	}
  
@@ -379,7 +464,7 @@ index b5c69b4..bda51bd 100644
  }
  
 diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-index b409f94..0f5d913 100644
+index b409f94f..0b5f90ee 100644
 --- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
 +++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
 @@ -30,6 +30,8 @@
@@ -398,8 +483,8 @@ index b409f94..0f5d913 100644
 +	/* Prism RP: Track B geometry */
 +
 +	// Track B draws every surface it owns from one set of scene-wide buffers, one pool per section of
-+	// SurfaceData::track_b_data. Positions and vertex attributes share the vertex pool's ranges, so a surface has one
-+	// vertex base in both.
++	// SurfaceData::track_b_data. Meshlets and their LOD records share the meshlet pool's ranges, and positions and vertex
++	// attributes the vertex pool's, so a surface has one meshlet base and one vertex base.
 +	enum TrackBPoolType {
 +		TRACK_B_POOL_MESHLETS,
 +		TRACK_B_POOL_MESHLET_VERTICES,
@@ -480,7 +565,7 @@ index b409f94..0f5d913 100644
  	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
  	bool _multimesh_uses_motion_vectors(RID p_multimesh);
 diff --git a/servers/rendering/renderer_rd/storage_rd/utilities.cpp b/servers/rendering/renderer_rd/storage_rd/utilities.cpp
-index d6e37fe..3e81b7a 100644
+index d6e37feb..3e81b7a7 100644
 --- a/servers/rendering/renderer_rd/storage_rd/utilities.cpp
 +++ b/servers/rendering/renderer_rd/storage_rd/utilities.cpp
 @@ -253,6 +253,7 @@ void Utilities::update_dirty_resources() {
@@ -492,7 +577,7 @@ index d6e37fe..3e81b7a 100644
  	TextureStorage::get_singleton()->update_decal_atlas();
  	TextureStorage::get_singleton()->update_area_light_atlas();
 diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
-index d2b235f..ad04830 100644
+index d2b235f8..ad04830a 100644
 --- a/servers/rendering/rendering_server.cpp
 +++ b/servers/rendering/rendering_server.cpp
 @@ -1991,6 +1991,10 @@ static RenderingServerTypes::SurfaceData _dict_to_surf(const Dictionary &p_dicti
@@ -518,10 +603,10 @@ index d2b235f..ad04830 100644
  		d["material"] = sd.material;
  	}
 diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
-index 8dab2c2..97ff795 100644
+index 8dab2c28..cf300e8b 100644
 --- a/servers/rendering/rendering_server_types.h
 +++ b/servers/rendering/rendering_server_types.h
-@@ -108,7 +108,31 @@ struct SurfaceData {
+@@ -108,7 +108,38 @@ struct SurfaceData {
  	Vector4 uv_scale;
  
  	RID material;
@@ -531,13 +616,18 @@ index 8dab2c2..97ff795 100644
 +};
 +
 +// Prism RP: the layout of SurfaceData::track_b_data, little-endian. This header, then these sections, tightly packed:
-+// meshlets (MESHLET_STRIDE bytes each, Track B's GpuMeshlet, whose offsets index the next two sections), meshlet
-+// vertices (one uint32 surface vertex index each), meshlet triangles (one uint32 each, local indices a | b << 8 | c << 16
-+// in Godot's winding), positions (vertex_count float4s, w = 1) and vertex attributes (vertex_count GpuVertexAttributes:
-+// normal, tangent, uv | uv2).
++// meshlets (MESHLET_STRIDE bytes each, Track B's GpuMeshlet, whose offsets index the meshlet vertices and triangles),
++// meshlet LODs (LOD_STRIDE bytes each, one per meshlet, the addon's prism::meshlet::GpuMeshletLod: the bounding sphere
++// and error of the meshlet's own level and of the coarser level that replaces it, float4 + float4 + float + float, then
++// the uint32 depth and a uint32 of padding; a parent error of FLT_MAX means nothing replaces it), meshlet vertices (one
++// uint32 surface vertex index each), meshlet triangles (one uint32 each, local indices a | b << 8 | c << 16 in Godot's
++// winding), positions (vertex_count float4s, w = 1) and vertex attributes (vertex_count GpuVertexAttributes: normal,
++// tangent, uv | uv2). The first lod0_meshlet_count meshlets are the surface at full detail, depth 0; coarser levels
++// follow, ordered by depth.
 +struct TrackBDataHeader {
-+	static constexpr uint32_t VERSION = 1;
++	static constexpr uint32_t VERSION = 2;
 +	static constexpr uint32_t MESHLET_STRIDE = 64;
++	static constexpr uint32_t LOD_STRIDE = 48;
 +	static constexpr uint32_t POSITION_STRIDE = 16;
 +	static constexpr uint32_t ATTRIBUTE_STRIDE = 48;
 +	// The mesh shader's output limits.
@@ -548,8 +638,10 @@ index 8dab2c2..97ff795 100644
 +	uint32_t meshlet_count = 0;
 +	uint32_t meshlet_vertex_count = 0;
 +	uint32_t meshlet_triangle_count = 0;
++	uint32_t lod0_meshlet_count = 0;
++	uint32_t padding[3] = {};
  };
-+static_assert(sizeof(TrackBDataHeader) == 16);
++static_assert(sizeof(TrackBDataHeader) == 32);
  
  struct MeshInfo {
  	RID mesh;

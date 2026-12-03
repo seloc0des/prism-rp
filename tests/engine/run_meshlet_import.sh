@@ -75,7 +75,7 @@ no_validation_errors "the custom editor's check"
 uploads_match "the custom editor's check"
 surface_lines > "$WORK/editor.lines"
 baked=$(grep -c ": [0-9]* meshlets, " "$WORK/editor.lines")
-[ "$baked" -eq 4 ] || fail "expected 4 surfaces with meshlets, saw $baked"
+[ "$baked" -eq 5 ] || fail "expected 5 surfaces with meshlets, saw $baked"
 grep -qx "MESHLET_IMPORT: Mixed/1: none" "$WORK/editor.lines" || fail "the line surface isn't the one without meshlets"
 
 # Godot 4.7 gives imported nodes new random unique_id values on every import, so the scene files always differ; the
@@ -132,6 +132,11 @@ cases=$(sed -n 's/^MESHLET_IMPORT_MALFORMED: //p' "$LOG")
 dropped=$(grep -c "^ERROR: Mesh '.*': dropped the Track B data of surface 0 because " "$LOG")
 { [ -n "$cases" ] && [ "$dropped" -eq "$cases" ]; } || fail "mesh storage dropped $dropped of ${cases:-the} broken copies with an error"
 grep "^ERROR: " "$LOG" | grep -vq "dropped the Track B data" && fail "the broken-data check printed another engine error"
+while IFS= read -r reason; do
+  want=$(grep -cxF "MESHLET_IMPORT_EXPECT: $reason" "$LOG")
+  got=$(grep -cF "dropped the Track B data of surface 0 because $reason." "$LOG")
+  [[ "$got" -eq "$want" ]] || fail "mesh storage gave \"$reason\" $got times for $want broken copies"
+done < <(sed -n 's/^MESHLET_IMPORT_EXPECT: //p' "$LOG" | sort -u)
 
 # On copies: stock Godot's editor may re-import the .glb its own way, and the option-off import runs without the
 # GDExtension added below.

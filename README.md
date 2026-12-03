@@ -139,11 +139,11 @@ Enable **Prism RP** under Project Settings > Plugins. The dock finds the Chronos
 
 ## Meshlets
 
-`PrismMeshletBuilder.build_surface(mesh, surface)` splits a mesh surface into meshlets of at most 64 vertices and 124 triangles (meshoptimizer), each with a bounding sphere and a backface cone, and returns a `PrismMeshletData` resource laid out for GPU storage buffers (64-byte records plus vertex and packed triangle buffers). Godot treats clockwise triangles as front-facing while meshoptimizer assumes counter-clockwise, so the builder reverses winding going in and restores it going out; the cones describe Godot's front faces. This is groundwork for Track B: nothing renders meshlets yet. Culling, visibility-buffer, material-shading and shadow-page shaders are in `addons/prism_rp/shaders/visibility` and `shaders/shadows`, with lavapipe tests for their compute passes; no C++ runs them yet. `docs/TRACK_B_SHADERS.md` has the host contracts and what is still open.
+`PrismMeshletBuilder.build_surface(mesh, surface)` builds a mesh surface's cluster LOD hierarchy, as the custom engine's import plugin bakes it for Track B: meshlets of at most 64 vertices and 124 triangles, full detail first, then coarser levels made by merging and simplifying neighbouring meshlets (meshoptimizer's `clusterlod.h`). Each meshlet has a bounding sphere, a backface cone for Godot's clockwise front faces, and a LOD record with its own level's and its parent's bounds and error. A surface whose material isn't fully opaque keeps full detail only. It returns a `PrismMeshletData` resource laid out for GPU storage buffers (64-byte meshlet records, 48-byte LOD records, vertex and packed triangle buffers). `docs/TRACK_B_SHADERS.md` has the shader contracts.
 
 ```gdscript
 var data := PrismMeshletBuilder.build_surface($Statue.mesh, 0)
-print(data.get_meshlet_count(), " meshlets, ", data.get_triangle_count(), " triangles")
+print(data.get_meshlet_count(), " meshlets, ", data.get_lod0_meshlet_count(), " at full detail")
 ```
 
 ## Releases

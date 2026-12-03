@@ -1,5 +1,5 @@
 diff --git a/scene/resources/material.cpp b/scene/resources/material.cpp
-index bf56f49..0b7e48a 100644
+index bf56f49a..0b7e48a1 100644
 --- a/scene/resources/material.cpp
 +++ b/scene/resources/material.cpp
 @@ -653,6 +653,40 @@ void BaseMaterial3D::finish_shaders() {
@@ -52,7 +52,7 @@ index bf56f49..0b7e48a 100644
  		v = shader_map.getptr(mk);
  		if (v) {
 diff --git a/scene/resources/material.h b/scene/resources/material.h
-index 2397824..d8a30de 100644
+index 2397824f..d8a30de2 100644
 --- a/scene/resources/material.h
 +++ b/scene/resources/material.h
 @@ -461,6 +461,8 @@ private:
@@ -65,10 +65,10 @@ index 2397824..d8a30de 100644
  		StringName albedo;
  		StringName specular;
 diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-index dc6a855..e8042b8 100644
+index cb1027c1..cbb92826 100644
 --- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
 +++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
-@@ -761,6 +761,38 @@ public:
+@@ -761,6 +761,40 @@ public:
  	// Prism RP: the Track B renderer calls this when it's active, before any mesh loads. Without it nothing is
  	// uploaded, the editor keeps the data only to save it, and a build without the editor drops it on load.
  	void track_b_enable_uploads() { track_b_uploads.set(); }
@@ -77,7 +77,8 @@ index dc6a855..e8042b8 100644
 +	// thread. p_surface is what mesh_get_surface() returns. False unless the data has been uploaded.
 +	struct TrackBSurfaceRanges {
 +		uint32_t meshlet_offset = 0; // In GpuMeshlets.
-+		uint32_t meshlet_count = 0;
++		uint32_t meshlet_count = 0; // Every level's.
++		uint32_t lod0_meshlet_count = 0; // The first ones, at full detail.
 +		uint32_t vertex_offset = 0; // In vertices; added to the surface's meshlet vertex indices.
 +	};
 +	_FORCE_INLINE_ bool track_b_surface_get_ranges(void *p_surface, TrackBSurfaceRanges &r_ranges) const {
@@ -87,6 +88,7 @@ index dc6a855..e8042b8 100644
 +		}
 +		r_ranges.meshlet_offset = track_b->ranges[TRACK_B_POOL_MESHLETS].offset;
 +		r_ranges.meshlet_count = track_b->header.meshlet_count;
++		r_ranges.lod0_meshlet_count = track_b->header.lod0_meshlet_count;
 +		r_ranges.vertex_offset = track_b->ranges[TRACK_B_POOL_VERTICES].offset;
 +		return true;
 +	}
@@ -108,12 +110,12 @@ index dc6a855..e8042b8 100644
  	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
  	bool _multimesh_uses_motion_vectors(RID p_multimesh);
 diff --git a/servers/rendering/rendering_server_types.h b/servers/rendering/rendering_server_types.h
-index 97ff795..a1b8570 100644
+index 128eaf6b..996c9b1d 100644
 --- a/servers/rendering/rendering_server_types.h
 +++ b/servers/rendering/rendering_server_types.h
-@@ -134,6 +134,28 @@ struct TrackBDataHeader {
+@@ -141,6 +141,28 @@ struct TrackBDataHeader {
  };
- static_assert(sizeof(TrackBDataHeader) == 16);
+ static_assert(sizeof(TrackBDataHeader) == 32);
  
 +// Prism RP: what a BaseMaterial3D's shader does, as far as Track B is concerned. The material keeps these bits in its
 +// integer parameter PARAM, which no shader declares, and Track B's renderer reads them from material storage. A

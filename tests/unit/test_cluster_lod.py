@@ -1,12 +1,32 @@
-"""Builds and runs tests/meshlet/test_cluster_lod.cpp against both meshoptimizer copies, as test_meshlet_builder.py
-does, and checks the vendored clusterlod.h is meshoptimizer's own."""
+"""Builds and runs tests/meshlet/test_cluster_lod.cpp against both meshoptimizer copies, and checks the vendored
+clusterlod.h is meshoptimizer's own."""
 
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from test_meshlet_builder import MESHOPT_DIRS, REPO, meshopt_sources
+REPO = Path(__file__).resolve().parents[2]
+# The GDExtension builds against the repo's submodule (src/ layout). The engine module builds the same builder against
+# Godot's own copy (a flat directory, patched to the same version by engine/patches/0013), so the tests run against both.
+MESHOPT_DIRS = {
+    "submodule": REPO / "thirdparty" / "meshoptimizer" / "src",
+    "godot": REPO / "engine" / "godot" / "thirdparty" / "meshoptimizer",
+}
+
+
+def meshopt_sources(name):
+    """The meshoptimizer files the build links. For Godot's copy that is what its modules/meshoptimizer builds, plus
+    the meshletutils.cpp the prism module adds (engine/modules/prism_rp/SCsub)."""
+    directory = MESHOPT_DIRS[name]
+    if name == "submodule":
+        return sorted(directory.glob("*.cpp"))
+    scsub = (REPO / "engine" / "godot" / "modules" / "meshoptimizer" / "SCsub").read_text()
+    listed = re.search(r"thirdparty_sources = \[(.*?)\]", scsub, re.DOTALL).group(1)
+    return [directory / f for f in re.findall(r'"([\w]+\.cpp)"', listed)] + [directory / "meshletutils.cpp"]
+
 
 VENDORED = REPO / "addons/prism_rp/thirdparty/clusterlod/clusterlod.h"
 UPSTREAM = REPO / "thirdparty/meshoptimizer/demo/clusterlod.h"

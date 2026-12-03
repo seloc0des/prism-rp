@@ -141,6 +141,10 @@ def vertex_normals(positions: np.ndarray, tris: np.ndarray) -> np.ndarray:
 
 # --------------------------------------------------------------------------- glTF
 
+# Meshes drawn with an alpha-scissor material.
+ALPHA_TESTED = {"Bush"}
+
+
 def write_glb(meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], out: Path) -> int:
     blob = bytearray()
     buffer_views, accessors, gltf_meshes, nodes = [], [], [], []
@@ -166,11 +170,17 @@ def write_glb(meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], out:
             "TEXCOORD_0": add(uvs.astype("<f4"), 5126, "VEC2", 34962),
         }
         indices = add(tris.astype("<u4").ravel(), 5125, "SCALAR", 34963)
-        gltf_meshes.append({"name": name, "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}]})
+        primitive = {"attributes": attributes, "indices": indices, "mode": 4}
+        if name in ALPHA_TESTED:
+            primitive["material"] = 0
+        gltf_meshes.append({"name": name, "primitives": [primitive]})
         nodes.append({"name": name, "mesh": len(gltf_meshes) - 1})
         triangles += len(tris)
 
-    gltf = {"asset": {"version": "2.0", "generator": "tools/make_meshlet_stress.py"}, "scene": 0,
+    # Alpha-tested cards carry their material, as real foliage does, so the import keeps them at full detail instead of
+    # simplifying away their coverage. The scene puts its own leaf material on every instance.
+    materials = [{"name": "Leaves", "alphaMode": "MASK", "alphaCutoff": 0.5, "doubleSided": True}]
+    gltf = {"asset": {"version": "2.0", "generator": "tools/make_meshlet_stress.py"}, "scene": 0, "materials": materials,
             "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": gltf_meshes,
             "accessors": accessors, "bufferViews": buffer_views, "buffers": [{"byteLength": len(blob)}]}
     header = json.dumps(gltf, separators=(",", ":")).encode()

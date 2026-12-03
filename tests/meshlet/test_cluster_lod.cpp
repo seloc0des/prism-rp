@@ -30,6 +30,7 @@ struct Mesh {
     std::vector<float> positions;
     std::vector<float> normals;
     std::vector<float> uvs;
+    std::vector<float> uv2s;
     std::vector<uint32_t> indices;  // clockwise seen from outside: Godot's front faces
 
     LodInput input() const {
@@ -38,6 +39,7 @@ struct Mesh {
         in.vertex_count = positions.size() / 3;
         in.normals = normals.empty() ? nullptr : normals.data();
         in.uvs = uvs.empty() ? nullptr : uvs.data();
+        in.uv2s = uv2s.empty() ? nullptr : uv2s.data();
         in.indices = indices.data();
         in.index_count = indices.size();
         return in;
@@ -421,6 +423,24 @@ static void test_stuck_groups_keep_their_borders() {
     }
 }
 
+// Seams in the second UV set are kept like the first's: the capped rock with its cap's UVs moved to UV2 still stops
+// the cap at LOD0.
+static void test_second_uv_seams_are_kept() {
+    Mesh mesh = capped_rock(0.2f);
+    mesh.uv2s = mesh.uvs;
+    mesh.uvs.clear();
+    const LodSettings s;
+    const ClusterLodData d = build_cluster_lod(mesh.input(), s);
+    check_structure(mesh, d, s);
+    size_t stuck_lod0 = 0;
+    for (const ClusterLod &l : d.lods) {
+        stuck_lod0 += l.depth == 0 && l.parent.error == FLT_MAX;
+    }
+    CHECK(stuck_lod0 > 0);
+    int mixed = 0;
+    CHECK(sweep_cuts(mesh, d, mixed, false) == 0);
+}
+
 // Without normals, or with UVs only, the builder still simplifies and keeps the input exact at LOD0.
 static void test_attribute_subsets() {
     Mesh positions_only = rock(4);
@@ -499,6 +519,7 @@ int main() {
     test_rock();
     test_stuck_groups_keep_their_borders();
     test_attribute_subsets();
+    test_second_uv_seams_are_kept();
     test_seams_stay_closed();
     test_no_simplify_keeps_lod0_only();
     test_one_meshlet_is_terminal();

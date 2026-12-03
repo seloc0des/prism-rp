@@ -13,7 +13,7 @@ from embed_shaders import embed_shaders_builder, entry_points
 repo_root = module_dir.parents[2]
 shader_root = repo_root / "addons" / "prism_rp" / "shaders"
 addon_include = repo_root / "addons" / "prism_rp" / "include"
-meshlet_builder = repo_root / "addons" / "prism_rp" / "src" / "meshlet" / "meshlet_builder.cpp"
+meshlet_dir = repo_root / "addons" / "prism_rp" / "src" / "meshlet"
 
 env_prism = env_modules.Clone()
 # Generated files and the objects of sources outside this directory go here, not into the source tree.
@@ -21,13 +21,15 @@ build_dir = "#bin/obj/prism_rp/"
 env_prism.Append(CPPPATH=[str(addon_include), "#thirdparty/meshoptimizer", build_dir])
 env_prism["PRISM_SHADER_ROOT"] = str(shader_root)
 
-# Godot's meshoptimizer module builds everything the meshlet builder needs except meshletutils.cpp
-# (meshopt_computeMeshletBounds, meshopt_optimizeMeshlet). Drop this once that module builds it.
+# Godot's meshoptimizer module builds everything the cluster LOD builder needs except meshletutils.cpp
+# (meshopt_computeMeshletBounds, meshopt_extractMeshletIndices and others). Drop this once that module builds it.
+# clusterlod.h's implementation is third-party code too.
 env_thirdparty = env_prism.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.add_source_files(env.modules_sources, ["#thirdparty/meshoptimizer/meshletutils.cpp"])
+env.modules_sources += env_thirdparty.Object("cluster_lod_impl" + env_prism["OBJSUFFIX"], str(meshlet_dir / "cluster_lod_impl.cpp"))
 
-env.modules_sources += env_prism.Object("meshlet_builder" + env_prism["OBJSUFFIX"], str(meshlet_builder))
+env.modules_sources += env_prism.Object("cluster_lod_builder" + env_prism["OBJSUFFIX"], str(meshlet_dir / "cluster_lod_builder.cpp"))
 
 shaders_header = env_prism.CommandNoCache(
     build_dir + "prism_shaders.gen.h",
