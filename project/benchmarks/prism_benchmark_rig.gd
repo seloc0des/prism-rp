@@ -55,6 +55,18 @@ var foliage_alpha_mode := "scissor"
 ## expected motion vectors are known exactly (tests/check_motion_vectors.py).
 var motion_test := false
 var motion_test_yaw_deg := 0.0
+## --prism-dolly=<metres per frame>: freeze the scene and move the camera from the scene's viewpoint straight along
+## its view direction at that rate; 0 holds it still there (tests/check_lod_quality.py).
+var dolly := false
+var dolly_speed := 0.0
+## --prism-pixel-offset=<x>,<y>: shift the image by that many internal pixels, through a frustum projection with the
+## scene's field of view, as ChronosJitterCamera does; 0,0 draws through the same projection unshifted. Replaces the
+## jitter camera.
+var pixel_offset := Vector2.ZERO
+var pixel_offset_set := false
+## --prism-mesh-lod-threshold=<pixels>: the viewport's mesh_lod_threshold, the screen error a coarser mesh or Track B
+## cluster level may have (Godot's default 1).
+var mesh_lod_threshold := -1.0
 ## --qa-exr-out=<path>: also save the capture frame as a float EXR (the viewport switches to HDR 2D).
 var qa_exr_out: String = ""
 ## --qa-exr-frames=<n,n,...> with --qa-exr-dir=<dir>: save those frames as <dir>/frame_<n>.exr (float).
@@ -102,7 +114,7 @@ func _process(_delta: float) -> void:
 	if camera != null:
 		_prev_camera_basis = camera.global_transform.basis
 	_update_deterministic_camera(frame_index)
-	if not motion_test:
+	if not motion_test and not dolly:
 		_step_benchmark_frame(frame_index)
 
 	if frame_index == qa_capture_frame:
@@ -215,6 +227,18 @@ func _parse_cmdline_args() -> void:
 		elif arg.begins_with("--prism-motion-test="):
 			motion_test = true
 			motion_test_yaw_deg = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--prism-mesh-lod-threshold="):
+			mesh_lod_threshold = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--prism-dolly="):
+			dolly = true
+			dolly_speed = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--prism-pixel-offset="):
+			var xy := arg.get_slice("=", 1).split(",")
+			if xy.size() != 2:
+				push_error("[Prism RP QA] Bad %s (want x,y)" % arg)
+			else:
+				pixel_offset = Vector2(xy[0].to_float(), xy[1].to_float())
+				pixel_offset_set = true
 		elif arg.begins_with("--qa-exr-out="):
 			qa_exr_out = arg.get_slice("=", 1)
 		elif arg.begins_with("--qa-exr-frames="):
@@ -324,6 +348,8 @@ func _configure_viewport_scaling() -> void:
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	vp.scaling_3d_scale = render_scale
 	vp.use_taa = godot_taa
+	if mesh_lod_threshold >= 0.0:
+		vp.mesh_lod_threshold = mesh_lod_threshold
 	if not qa_exr_out.is_empty() or not qa_exr_frames.is_empty():
 		vp.use_hdr_2d = true  # keep the captured frame in floating point
 	if debug_draw_unshaded:
@@ -413,7 +439,7 @@ func _setup_environment_and_chronos_vpu() -> void:
 	add_child(world_environment)
 
 func _setup_camera_rig() -> void:
-	var use_jitter := jitter_enabled and chronos_effect != null and ResourceLoader.exists(JITTER_CAMERA_SCRIPT)
+	var use_jitter := jitter_enabled and not pixel_offset_set and chronos_effect != null and ResourceLoader.exists(JITTER_CAMERA_SCRIPT)
 	if use_jitter:
 		camera = (load(JITTER_CAMERA_SCRIPT) as GDScript).new() as Camera3D
 	else:
@@ -423,11 +449,19 @@ func _setup_camera_rig() -> void:
 	camera.near = 0.05
 	camera.far = 250.0
 	camera.current = true
+	if pixel_offset_set:
+		# Projection.set_frustum takes `size` as the near plane's height (KEEP_HEIGHT).
+		camera.projection = Camera3D.PROJECTION_FRUSTUM
+		camera.size = 2.0 * camera.near * tan(deg_to_rad(camera_fov) * 0.5)
 	add_child(camera)
 
 func _update_deterministic_camera(frame: int) -> void:
 	if camera == null:
 		return
+	if pixel_offset_set:
+		# The window can still be settling its size during _ready.
+		var internal_height := get_viewport().get_visible_rect().size.y * render_scale
+		camera.frustum_offset = pixel_offset * camera.size / internal_height
 	var t := float(frame) / 60.0
 	var phase := TAU * orbit_frequency_hz * t
 	var offset := Vector3(
@@ -439,6 +473,11 @@ func _update_deterministic_camera(frame: int) -> void:
 		camera.position = base_camera_position
 		camera.look_at(camera_look_target, Vector3.UP)
 		camera.rotate_y(deg_to_rad(motion_test_yaw_deg * float(frame)))
+		return
+	if dolly:
+		var direction := (camera_look_target - base_camera_position).normalized()
+		camera.position = base_camera_position + direction * dolly_speed * float(frame)
+		camera.look_at(camera.position + direction, Vector3.UP)
 		return
 	camera.position = base_camera_position + offset
 	camera.look_at(camera_look_target, Vector3.UP)

@@ -179,6 +179,18 @@ It captures Lumina alone and scores it the same way against that run's Cycles re
 
 The session's **settling** stage (`tests/check_gi_convergence.py`) switches the scene's lights on at frame 30 with the camera still and counts the frames until Lumina's irradiance is within 10% of where it ends up. Gate 2 needs 6 or fewer.
 
+### Gate 3: LOD quality
+
+Track B's cluster LOD has to look like full detail. `tests/check_lod_quality.py` checks that at the gate viewpoint of scene 06, with the custom editor binary, on a 1920x1080 display:
+
+```bash
+VK_INSTANCE_LAYERS="" .venv/bin/python tests/check_lod_quality.py --godot-bin engine/godot/bin/godot.linuxbsd.editor.x86_64.prism
+```
+
+It renders the scene seven times (about five minutes on the 4060 Ti, 600 MB in `tests/artifacts/lod_quality`) with Lumina and SDFGI off. The raw images, without anti-aliasing, are compared against full detail moved by half a pixel, because the meshes carry detail finer than a pixel there and full detail fails any absolute limit against itself: LOD's mean FLIP and each mesh's normals have to stay within that noise, and the bushes' coverage within 0.5%. Through Chronos TAA, the image players see, FLIP's 99th percentile against full detail has to be under 0.1, and on a dolly forward LOD's frame-to-frame change has to stay within 1% of full detail's on every pair of frames, and its mean FLIP against full detail under the raw noise floor on every frame. `lod_quality.json` has every number; `--skip-render` checks an earlier run's images again.
+
+The dolly check is weak: camera motion swamps frame-to-frame change, and a threshold of 4 pixels didn't trip it. The TAA and normals checks did. The check also fails when Track B's normal resolve misses a pixel, which it did above 320x180 before PR #64.
+
 ### Timing a change
 
 A scene's Lumina time moves by up to 0.35 ms between runs, with whatever else uses the GPU: more than most changes save. `tests/compare_builds.py` times two builds in turn, three rounds each, and compares them:
