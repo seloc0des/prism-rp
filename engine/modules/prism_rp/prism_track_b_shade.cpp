@@ -53,7 +53,7 @@ PrismTrackBShade::~PrismTrackBShade() {
 		}
 	}
 	// Freeing a shader frees its pipelines.
-	for (const RID &rid : { dispatch_buffer, counter_buffer, ubos[0], ubos[1], no_velocity, classify_shader, resolve_shader, shade_shader, dump_shader }) {
+	for (const RID &rid : { dispatch_buffer, indirect_buffer, counter_buffer, ubos[0], ubos[1], no_velocity, classify_shader, resolve_shader, shade_shader, dump_shader }) {
 		if (rid.is_valid()) {
 			rd->free_rid(rid);
 		}
@@ -78,7 +78,8 @@ bool PrismTrackBShade::initialize() {
 	resolve_pipeline = rd->compute_pipeline_create(resolve_shader);
 	shade_pipeline = rd->compute_pipeline_create(shade_shader);
 	dump_pipeline = rd->compute_pipeline_create(dump_shader);
-	dispatch_buffer = rd->storage_buffer_create(DISPATCH_SIZE, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	dispatch_buffer = rd->storage_buffer_create(DISPATCH_SIZE);
+	indirect_buffer = rd->storage_buffer_create(DISPATCH_SIZE, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	counter_buffer = rd->storage_buffer_create(COUNTERS_SIZE);
 	for (RID &rid : ubos) {
 		rid = rd->uniform_buffer_create(sizeof(VisibilityShadeUBO));
@@ -204,7 +205,7 @@ void PrismTrackBShade::_dispatch_on_work_items(RID p_pipeline, RID p_set) {
 	const RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, p_pipeline);
 	rd->compute_list_bind_uniform_set(list, p_set, 0);
-	rd->compute_list_dispatch_indirect(list, dispatch_buffer, 0);
+	rd->compute_list_dispatch_indirect(list, indirect_buffer, 0);
 	rd->compute_list_end();
 }
 
@@ -247,6 +248,7 @@ void PrismTrackBShade::resolve(RenderDataRD *p_render_data, const PrismTrackBSce
 	rd->compute_list_bind_uniform_set(list, classify_set, 0);
 	rd->compute_list_dispatch(list, tiles_x, tiles_y, 1);
 	rd->compute_list_end();
+	rd->buffer_copy(dispatch_buffer, indirect_buffer, 0, 0, DISPATCH_SIZE);
 	end_pass();
 
 	// Forward+ keeps normal_roughness only while something reads it (SSAO, SSIL, SSR, SDFGI, VoxelGI).

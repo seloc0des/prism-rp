@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks Track B's normal_roughness resolve and its shading pass on the custom editor binary, with the Vulkan
-# validation layers on, synchronization validation included. Builds a throwaway project around track_b_shade.gd, imports a .glb with Track B meshlets,
-# renders the scene with Track B owning nothing (Forward+'s own buffers) and with Track B forced on, and hands both
-# dumps to check_track_b_shade.py. Prints TRACK_B_SHADE_TEST: PASS or FAIL.
+# validation layers on, synchronization validation included. Builds a throwaway project around track_b_shade.gd,
+# imports a .glb with Track B meshlets, renders the scene with Track B owning nothing (Forward+'s own buffers) and with
+# Track B forced on, and hands both dumps to check_track_b_shade.py. Prints TRACK_B_SHADE_TEST: PASS or FAIL.
 #
 # Usage: tests/engine/run_track_b_shade.sh <custom-editor>
 # Needs a GPU path with mesh shaders (lavapipe from Mesa 25.1 qualifies) and python3 with numpy.

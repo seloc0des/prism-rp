@@ -77,6 +77,11 @@ private:
 
 	Buffer work_items;
 	RID dispatch_buffer;
+	// dispatch_buffer's group counts, copied there once the classify pass has written them, for the indirect
+	// dispatches. Those passes also bind dispatch_buffer as storage to read the work item count, and Godot's render
+	// graph keeps one usage per buffer in a compute list, so an indirect read of dispatch_buffer itself would go
+	// without its barrier and race the classify pass.
+	RID indirect_buffer;
 	RID counter_buffer;
 	RID ubos[2]; // Hook A's passes, then hook B's.
 	RID no_velocity; // Bound when Forward+ has no velocity buffer this frame; the shader leaves it alone.
