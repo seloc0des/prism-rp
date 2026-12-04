@@ -6,8 +6,9 @@
 // ============================================================================
 // Prism RP — Two-Phase GPU Meshlet Culler
 //
-// Pass 0 (PRISM_CULL_PASS_PHASE1_MAIN):
-//   - Evaluates candidate (instance_id, meshlet_local_id) items: every meshlet of every LOD level.
+// Pass 0 (PRISM_CULL_PASS_PHASE1_MAIN), one workgroup per chunk of up to PRISM_CULL_CHUNK_MESHLETS meshlets of one
+// instance, in rows of at most 65,535 workgroups:
+//   - Evaluates every meshlet of every LOD level of every instance.
 //   - Keeps the level of detail this view draws (lod_meshlet_selected), then frustum + backface normal-cone
 //     culling, then a Hi-Z test of where the meshlet was LAST frame
 //     against last frame's Hi-Z ("was it hidden last frame?").
@@ -27,7 +28,7 @@
 // (PRISM_MESH_DISPATCH_WIDTH, rows, 1) once the list holds more than PRISM_MESH_DISPATCH_WIDTH meshlets.
 // ============================================================================
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = PRISM_CULL_CHUNK_MESHLETS, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std140) uniform CullUniformBlock {
     VisibilityCullUBO u_cull;
@@ -41,9 +42,9 @@ layout(set = 0, binding = 2, std430) readonly buffer InstanceBuffer {
     GpuInstance b_instances[];
 };
 
-// Phase 1 candidate list (packed uvec2(instance_id, meshlet_local_id))
-layout(set = 0, binding = 3, std430) readonly buffer CandidateBuffer {
-    uvec2 b_candidates[];
+// Phase 1 chunks, one per workgroup: (instance_id, first meshlet_local_id), in the host's instance order
+layout(set = 0, binding = 3, std430) readonly buffer ChunkBuffer {
+    uvec2 b_chunks[];
 };
 
 // False-negative queue written in Phase 1, read in Phase 2
@@ -105,12 +106,13 @@ void main() {
     uint instance_id;
     uint meshlet_local_id;
     if (phase1) {
-        if (tid >= u_cull.total_candidate_count) {
-            return;
+        uint chunk_index = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        if (chunk_index >= u_cull.chunk_count) {
+            return; // the last row's spare workgroups
         }
-        uvec2 item       = b_candidates[tid];
-        instance_id      = item.x;
-        meshlet_local_id = item.y;
+        uvec2 chunk      = b_chunks[chunk_index];
+        instance_id      = chunk.x;
+        meshlet_local_id = chunk.y + gl_LocalInvocationID.x;
     } else {
         uint fn_count = min(b_counters[1], u_cull.max_false_negatives);
         if (tid >= fn_count) {

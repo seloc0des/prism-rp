@@ -22,7 +22,7 @@ namespace {
 using Instance = PrismTrackBScene::GpuInstance;
 using Material = PrismTrackBMaterials::GpuPbrMaterial;
 
-constexpr uint32_t CULL_GROUP_SIZE = 64;
+constexpr uint32_t CULL_GROUP_SIZE = 64; // PRISM_CULL_CHUNK_MESHLETS
 constexpr uint32_t IMAGE_GROUP_SIZE = 8;
 constexpr uint32_t MAX_GROUPS = 65535;
 // vis_cull_meshlets's b_counters, and one VkDrawMeshTasksIndirectCommandEXT per list in b_mesh_tasks_cmd.
@@ -125,7 +125,7 @@ void PrismTrackBRasterBuffers::free_data() {
 
 PrismTrackBRaster::~PrismTrackBRaster() {
 	RD *rd = RD::get_singleton();
-	for (Buffer *buffer : { &instance_buffer, &material_buffer, &candidate_buffer, &false_negative_buffer, &visible_buffer, &draw_buffer }) {
+	for (Buffer *buffer : { &instance_buffer, &material_buffer, &chunk_buffer, &false_negative_buffer, &visible_buffer, &draw_buffer }) {
 		if (buffer->rid.is_valid()) {
 			rd->free_rid(buffer->rid);
 		}
@@ -192,7 +192,8 @@ Ref<PrismTrackBRasterBuffers> PrismTrackBRaster::_get_buffers(RenderSceneBuffers
 }
 
 // The view-projection Forward+ draws the main view with (RenderSceneDataRD::update_ubo), and last frame's.
-void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z, bool p_lod) const {
+void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_phase, uint32_t p_chunks, uint32_t p_candidates, uint32_t p_hi_z_mips, bool p_hi_z,
+		bool p_lod) const {
 	const RenderSceneDataRD *scene = p_render_data->scene_data;
 	Projection view_proj;
 	Projection prev_view_proj;
@@ -221,9 +222,10 @@ void PrismTrackBRaster::_fill_ubo(const RenderDataRD *p_render_data, uint32_t p_
 		ubo.frustum_planes[i][3] = plane.w;
 	}
 
-	// Every candidate fits in either list, and in the false negatives, so nothing is ever dropped.
+	// Every candidate (each meshlet of every level of every instance) fits in either list, and in the false negatives,
+	// so nothing is ever dropped.
 	ubo.hiz_mip_count = p_hi_z_mips;
-	ubo.total_candidate_count = p_candidates;
+	ubo.chunk_count = p_chunks;
 	ubo.max_visible_meshlets = p_candidates;
 	ubo.max_false_negatives = p_candidates;
 	ubo.cull_pass_mode = p_phase;
@@ -252,13 +254,13 @@ void PrismTrackBRaster::_reset_lists(bool p_keep_false_negatives) {
 	rd->buffer_update(mesh_task_buffer, 0, sizeof(commands), commands);
 }
 
-void PrismTrackBRaster::_cull(uint32_t p_phase, RID p_hi_z, uint32_t p_candidates, const RendererRD::MeshStorage::TrackBBuffers &p_geometry) {
+void PrismTrackBRaster::_cull(uint32_t p_phase, RID p_hi_z, uint32_t p_chunks, uint32_t p_candidates, const RendererRD::MeshStorage::TrackBBuffers &p_geometry) {
 	RD *rd = RD::get_singleton();
 	const RID set = UniformSetCacheRD::get_singleton()->get_cache(cull_shader, 0,
 			RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, cull_ubos[p_phase]),
 			buffer_uniform(1, p_geometry.meshlets),
 			buffer_uniform(2, instance_buffer.rid),
-			buffer_uniform(3, candidate_buffer.rid),
+			buffer_uniform(3, chunk_buffer.rid),
 			buffer_uniform(4, false_negative_buffer.rid),
 			buffer_uniform(5, visible_buffer.rid),
 			buffer_uniform(6, draw_buffer.rid),
@@ -269,8 +271,13 @@ void PrismTrackBRaster::_cull(uint32_t p_phase, RID p_hi_z, uint32_t p_candidate
 	const RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cull_pipeline);
 	rd->compute_list_bind_uniform_set(list, set, 0);
-	// The second phase reads its count from the GPU and leaves the rest of the groups idle.
-	rd->compute_list_dispatch(list, (p_candidates + CULL_GROUP_SIZE - 1) / CULL_GROUP_SIZE, 1, 1);
+	// The first phase culls a chunk per group, in rows of at most MAX_GROUPS since every instance has a chunk of its own.
+	// The second reads its count from the GPU and leaves the rest of the groups idle.
+	if (p_phase == 0) {
+		rd->compute_list_dispatch(list, MIN(p_chunks, MAX_GROUPS), (p_chunks + MAX_GROUPS - 1) / MAX_GROUPS, 1);
+	} else {
+		rd->compute_list_dispatch(list, (p_candidates + CULL_GROUP_SIZE - 1) / CULL_GROUP_SIZE, 1, 1);
+	}
 	rd->compute_list_end();
 }
 
@@ -336,34 +343,40 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 	}
 	const Ref<PrismTrackBRasterBuffers> buffers = _get_buffers(render_buffers);
 
-	// Every meshlet of every LOD level of every instance, as (instance, meshlet) pairs. Culling keeps the cut for the view.
-	candidates.clear();
+	// The candidates are every meshlet of every LOD level of every instance, culled in chunks of up to CULL_GROUP_SIZE of
+	// one instance's, as (instance, first meshlet) pairs. Culling keeps the cut for the view. The chunks follow the render
+	// list's instance order: in a shuffled order the raster takes 0.03 ms longer at the Gate 3 viewpoint.
+	uint64_t meshlet_total = 0;
+	chunks.clear();
 	for (uint32_t i = 0; i < instances.size(); i++) {
-		for (uint32_t meshlet = 0; meshlet < instances[i].meshlet_count; meshlet++) {
-			candidates.push_back(i);
-			candidates.push_back(meshlet);
+		meshlet_total += instances[i].meshlet_count;
+		for (uint32_t meshlet = 0; meshlet < instances[i].meshlet_count; meshlet += CULL_GROUP_SIZE) {
+			chunks.push_back(i);
+			chunks.push_back(meshlet);
 		}
 	}
-	const uint32_t candidate_count = candidates.size() / 2;
-	// This cap also keeps each list's mesh draw within Vulkan's guarantees: rows of PRISM_MESH_DISPATCH_WIDTH (64,
-	// CULL_GROUP_SIZE) number at most MAX_GROUPS.
-	ERR_FAIL_COND_V_MSG(candidate_count > MAX_GROUPS * CULL_GROUP_SIZE, false, "[Prism RP] Track B owns more meshlets than one dispatch can cull, so it draws none.");
+	// This cap keeps the second phase's dispatch, and each list's mesh draw, within Vulkan's guarantees: rows of
+	// PRISM_MESH_DISPATCH_WIDTH (64, CULL_GROUP_SIZE) number at most MAX_GROUPS. There are no more chunks than meshlets,
+	// so the first phase's rows number at most 64.
+	ERR_FAIL_COND_V_MSG(meshlet_total > uint64_t(MAX_GROUPS) * CULL_GROUP_SIZE, false, "[Prism RP] Track B owns more meshlets than one dispatch can cull, so it draws none.");
+	const uint32_t chunk_count = chunks.size() / 2;
+	const uint32_t candidate_count = uint32_t(meshlet_total);
 
 	const LocalVector<Material> &materials = p_scene.get_materials().get_materials();
 	ensure(instance_buffer, instances.size() * sizeof(Instance));
 	ensure(material_buffer, materials.size() * sizeof(Material));
-	ensure(candidate_buffer, candidates.size() * sizeof(uint32_t));
+	ensure(chunk_buffer, chunks.size() * sizeof(uint32_t));
 	ensure(false_negative_buffer, candidate_count * VISIBLE_MESHLET_SIZE);
 	ensure(visible_buffer, 2 * candidate_count * VISIBLE_MESHLET_SIZE);
 	ensure(draw_buffer, 2 * candidate_count * DRAW_COMMAND_SIZE);
 	rd->buffer_update(instance_buffer.rid, 0, instances.size() * sizeof(Instance), instances.ptr());
 	rd->buffer_update(material_buffer.rid, 0, materials.size() * sizeof(Material), materials.ptr());
-	rd->buffer_update(candidate_buffer.rid, 0, candidates.size() * sizeof(uint32_t), candidates.ptr());
+	rd->buffer_update(chunk_buffer.rid, 0, chunks.size() * sizeof(uint32_t), chunks.ptr());
 
 	const uint32_t hi_z_mips = buffers->hi_z_mips.size();
 	// The first phase tests against last frame's pyramid, once there is one.
-	_fill_ubo(p_render_data, 0, candidate_count, hi_z_mips, buffers->hi_z_valid, p_lod);
-	_fill_ubo(p_render_data, 1, candidate_count, hi_z_mips, true, p_lod);
+	_fill_ubo(p_render_data, 0, chunk_count, candidate_count, hi_z_mips, buffers->hi_z_valid, p_lod);
+	_fill_ubo(p_render_data, 1, chunk_count, candidate_count, hi_z_mips, true, p_lod);
 	_reset_lists(false);
 
 	const RendererRD::MeshStorage::TrackBBuffers geometry = RendererRD::MeshStorage::get_singleton()->track_b_get_buffers();
@@ -392,7 +405,7 @@ bool PrismTrackBRaster::render(RenderDataRD *p_render_data, const PrismTrackBSce
 	// depth, which now holds phase 1's meshlets too.
 	for (uint32_t phase = 0; phase < 2; phase++) {
 		begin_pass(vformat("meshlet_cull_%d", phase + 1));
-		_cull(phase, buffers->hi_z, candidate_count, geometry);
+		_cull(phase, buffers->hi_z, chunk_count, candidate_count, geometry);
 		end_pass();
 		begin_pass(vformat("visbuf_raster_%d", phase + 1));
 		_draw(framebuffer, phase == 0, opaque_set, masked_set);

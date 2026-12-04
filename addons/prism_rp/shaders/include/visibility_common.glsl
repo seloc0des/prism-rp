@@ -33,10 +33,14 @@ const uint PRISM_VIS_LIST_OPAQUE = 0u;
 const uint PRISM_VIS_LIST_MASKED = 1u;
 
 // A list's mesh-shader draw is (PRISM_MESH_DISPATCH_WIDTH, rows, 1) workgroups, one per visible meshlet in row order,
-// because Vulkan guarantees only 65,535 workgroups along each axis. Track B culls at most 65,535 groups of 64
-// candidates, so the rows stay within that too, and the padded total within the guaranteed 4,194,304
+// because Vulkan guarantees only 65,535 workgroups along each axis. Track B culls at most 65,535 * 64 meshlets, so
+// the rows stay within that too, and the padded total within the guaranteed 4,194,304
 // (maxMeshWorkGroupTotalCount). The last row's spare workgroups draw nothing.
 const uint PRISM_MESH_DISPATCH_WIDTH = 64u;
+
+// Most meshlets in a chunk, and vis_cull_meshlets' workgroup size: the host splits each instance's meshlets into chunks,
+// and Phase 1 culls one chunk per workgroup. The engine module's CULL_GROUP_SIZE matches it.
+#define PRISM_CULL_CHUNK_MESHLETS 64u
 
 // ----------------------------------------------------------------------------
 // 64-byte GpuMeshlet (std430), byte-identical to PrismMeshletData's records. vertex_offset and
@@ -125,7 +129,7 @@ struct VisibilityCullUBO {
     vec4  camera_pos_and_near;     // xyz = world camera pos, w = near plane distance
     vec4  frustum_planes[6];       // xyz = inward unit normal, w = plane distance
     uint  hiz_mip_count;           // mips in the bound Hi-Z pyramid (see is_hiz_occluded)
-    uint  total_candidate_count;   // Phase 1: candidate items; Phase 2: unused (reads the counter)
+    uint  chunk_count;             // Phase 1: chunks in b_chunks; Phase 2: unused (reads the counter)
     uint  max_visible_meshlets;    // capacity of EACH visible list (opaque, masked)
     uint  max_false_negatives;
     uint  cull_pass_mode;          // PRISM_CULL_PASS_PHASE1_MAIN or PHASE2_DISOCCLUSION

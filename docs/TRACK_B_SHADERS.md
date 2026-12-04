@@ -104,6 +104,11 @@ Visibility buffer:
 - Culling: before each phase reset `counters[0]` and `counters[2]` to 0 and both mesh-task commands to `{0, 1, 1}`;
   before phase 1 also `counters[1]`. List L entry i is at `L * max_visible_meshlets + i`. Size `max_visible_meshlets`
   for the worst case: a full list drops meshlets.
+- Phase 1 has a workgroup per chunk: binding 3 holds `(instance, first meshlet)` for each run of up to
+  `PRISM_CULL_CHUNK_MESHLETS` (64) of one instance's meshlets, and `chunk_count` in the cull UBO says how many. Dispatch
+  `(min(chunks, 65535), ceil(chunks / 65535), 1)`: chunk i is workgroup `(i % 65535, i / 65535)`. Keep the render list's
+  instance order: shuffled chunks made the raster 0.03 ms slower at the Gate 3 viewpoint. Phase 2 has a thread per
+  false negative, dispatched for the meshlet total, which can be at most 65,535 * 64.
 - Level of detail: the candidates are every meshlet of every LOD level, and binding 10 holds each meshlet's
   `GpuMeshletLod` at its index in the meshlet buffer. Phase 1 keeps a meshlet when `lod_meshlet_selected` says it's in
   the cut for the view: its own level's projected error is at most 1 and its parent's more, where projected error is
