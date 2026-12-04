@@ -2,8 +2,9 @@ extends PrismBenchmarkRig
 ## Gate 3's stress scene: over 15M triangles in view for Track B, from instances of the dense meshes that
 ## tools/make_meshlet_stress.py writes to benchmarks/meshes/meshlet_stress.glb (run it before importing the project).
 ## A colonnade runs down a valley strewn with boulders and rocks, near ones hiding far ones, with a band of bushes in
-## front for Track B's alpha-tested path. Every instance is a plain MeshInstance3D with a StandardMaterial3D as its
-## material_override (four materials, shared), which Track B owns when forced on (it doesn't take MultiMesh).
+## front for Track B's alpha-tested path. Every instance is a plain MeshInstance3D, which Track B owns when forced on (it
+## doesn't take MultiMesh). Bushes draw with the leaf material their mesh imports with; the rest share three
+## StandardMaterial3Ds as material_override.
 ##
 ## Extra arguments:
 ##   --prism-stress-scale=<s>     multiplies every instance count (at least one of each mesh); 0.005 gives one of each.
@@ -74,10 +75,9 @@ func _build_benchmark_scene() -> void:
 			var z := rng.randf_range(-34.0, 9.0)
 			_place(meshes[mesh_name], dark_stone if i % 3 == 0 else stone,
 					Vector3(_in_view_x(z, rng), size * 0.35, z), rng.randf_range(0.0, TAU), size)
-	var leaves := _leaf_material()
 	for i in _count("Bush"):
 		var z := rng.randf_range(2.0, 12.0)
-		_place(meshes["Bush"], leaves, Vector3(_in_view_x(z, rng), 0.0, z), rng.randf_range(0.0, TAU),
+		_place(meshes["Bush"], null, Vector3(_in_view_x(z, rng), 0.0, z), rng.randf_range(0.0, TAU),
 				rng.randf_range(LAYOUT["Bush"]["scale"].x, LAYOUT["Bush"]["scale"].y))
 
 	if not stress_table_out.is_empty():
@@ -127,17 +127,6 @@ func _stone_material(tint: Color) -> StandardMaterial3D:
 	return material
 
 
-func _leaf_material() -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.albedo_texture = _leaf_texture(64)
-	material.albedo_color = Color(0.30, 0.52, 0.20)
-	material.roughness = 0.6
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	material.alpha_scissor_threshold = 0.5
-	return material
-
-
 # Grey speckles, so the stone's texture path is in use.
 func _speckle_texture(size: int) -> ImageTexture:
 	var rng := RandomNumberGenerator.new()
@@ -147,19 +136,6 @@ func _speckle_texture(size: int) -> ImageTexture:
 		for x in size:
 			var shade := 0.75 + 0.25 * rng.randf()
 			image.set_pixel(x, y, Color(shade, shade, shade))
-	image.generate_mipmaps()
-	return ImageTexture.create_from_image(image)
-
-
-# A leaf shape, opaque inside and transparent outside.
-func _leaf_texture(size: int) -> ImageTexture:
-	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
-	for y in size:
-		var v := float(y) / float(size - 1)
-		for x in size:
-			var u := float(x) / float(size - 1) * 2.0 - 1.0
-			var inside := absf(u) <= sin(v * PI) * 0.8 and v > 0.05 and v < 0.95
-			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, 1.0 if inside else 0.0))
 	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)
 

@@ -94,7 +94,7 @@ Enable **Prism RP** under Project Settings > Plugins. The dock finds the Chronos
      cmake --build build_cmake -j$(nproc)
      ```
 
-4. **Link the addon into the QA project, write scene 06's meshes and import it once.** The import writes `.godot/extension_list.cfg`; Godot won't load the extension until it exists. Benchmark scene `06_meshlet_stress` loads a 20 MB `.glb` that isn't committed, so write it first (needs numpy). Import with the custom editor to bake its Track B meshlets.
+4. **Link the addon into the QA project, write scene 06's meshes and import it once.** The import writes `.godot/extension_list.cfg`; Godot won't load the extension until it exists. Benchmark scene `06_meshlet_stress` loads a 20 MB `.glb` and a leaf texture beside it, neither committed, so write them first (needs numpy). Import with the custom editor to bake its Track B meshlets.
    ```bash
    ln -s "$(pwd)/addons/prism_rp" project/addons/prism_rp
    ```
