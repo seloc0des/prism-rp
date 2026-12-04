@@ -44,5 +44,6 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Benchmark scene 06's meshes, written by tools/make_meshlet_stress.py before the import
+# Benchmark scene 06's meshes and leaf texture, written by tools/make_meshlet_stress.py before the import
 project/benchmarks/meshes/*.glb
+project/benchmarks/meshes/*.png

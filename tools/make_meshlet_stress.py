@@ -3,9 +3,10 @@
 
 The scene reaches Gate 3's 15M triangles by placing many instances of a few dense meshes, so the file holds about
 760k triangles: two rocks and a boulder (displaced icospheres), a fluted column, and a bush of leaf cards for Track B's
-alpha-tested path. Every mesh is a node of its own, so Godot imports each as its own ArrayMesh with Track B meshlets.
-Every run writes the same meshes and triangle counts (vertex positions may differ in the last bit between
-machines, with numpy's SIMD paths); the file isn't committed, so run this before importing the project.
+alpha-tested path, with its leaf material and texture (written beside the .glb as <name>_leaf.png). Every mesh is a
+node of its own, so Godot imports each as its own ArrayMesh with Track B meshlets. Every run writes the same meshes
+and triangle counts (vertex positions may differ in the last bit between machines, with numpy's SIMD paths); the
+files aren't committed, so run this before importing the project.
 
 Usage: tools/make_meshlet_stress.py [--out project/benchmarks/meshes/meshlet_stress.glb]
 Needs numpy.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import struct
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -143,9 +145,40 @@ def vertex_normals(positions: np.ndarray, tris: np.ndarray) -> np.ndarray:
 
 # Meshes drawn with an alpha-scissor material.
 ALPHA_TESTED = {"Bush"}
+LEAF_TEXTURE_SIZE = 64
+# The leaf tint in sRGB, as Godot shows it; glTF stores base colour factors linear.
+LEAF_TINT = (0.30, 0.52, 0.20)
+LEAF_ROUGHNESS = 0.6
+
+
+def srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def leaf_rgba(size: int) -> np.ndarray:
+    """A white leaf shape, opaque inside and transparent outside, as (size, size, 4) uint8 rows from the top."""
+    v = np.arange(size, dtype=np.float64)[:, None] / (size - 1)
+    u = np.arange(size, dtype=np.float64)[None, :] / (size - 1) * 2.0 - 1.0
+    inside = (np.abs(u) <= np.sin(v * np.pi) * 0.8) & (v > 0.05) & (v < 0.95)
+    rgba = np.full((size, size, 4), 255, dtype=np.uint8)
+    rgba[..., 3] = np.where(inside, 255, 0)
+    return rgba
+
+
+def write_png(rgba: np.ndarray, out: Path) -> None:
+    """An 8-bit RGBA PNG, with the standard library alone."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    height, width = rgba.shape[:2]
+    rows = b"".join(b"\0" + rgba[y].tobytes() for y in range(height))  # filter type 0 on every row
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9))
+                    + chunk(b"IEND", b""))
 
 
 def write_glb(meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], out: Path) -> int:
+    """Writes `out` and the leaf texture beside it (<stem>_leaf.png). Returns the triangle count."""
     blob = bytearray()
     buffer_views, accessors, gltf_meshes, nodes = [], [], [], []
 
@@ -177,16 +210,30 @@ def write_glb(meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], out:
         nodes.append({"name": name, "mesh": len(gltf_meshes) - 1})
         triangles += len(tris)
 
-    # Alpha-tested cards carry their material, as real foliage does, so the import keeps them at full detail instead of
-    # simplifying away their coverage. The scene puts its own leaf material on every instance.
-    materials = [{"name": "Leaves", "alphaMode": "MASK", "alphaCutoff": 0.5, "doubleSided": True}]
+    # Alpha-tested cards carry their whole material, as real foliage does: the import keeps them at full detail instead
+    # of simplifying away their coverage, and the scene draws the bushes with it. The leaf is a PNG beside the .glb
+    # rather than inside it, so its committed .import pins lossless compression with mipmaps; an embedded image would
+    # be extracted with Godot's defaults, which the editor recompresses lossily once it shows the texture in 3D.
+    leaf = out.with_name(f"{out.stem}_leaf.png")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_png(leaf_rgba(LEAF_TEXTURE_SIZE), leaf)
+    materials = [{
+        "name": "Leaves",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [*(srgb_to_linear(c) for c in LEAF_TINT), 1.0],
+            "baseColorTexture": {"index": 0},
+            "metallicFactor": 0.0,
+            "roughnessFactor": LEAF_ROUGHNESS,
+        },
+        "alphaMode": "MASK", "alphaCutoff": 0.5, "doubleSided": True,
+    }]
     gltf = {"asset": {"version": "2.0", "generator": "tools/make_meshlet_stress.py"}, "scene": 0, "materials": materials,
+            "textures": [{"source": 0}], "images": [{"name": "Leaf", "uri": leaf.name}],
             "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": gltf_meshes,
             "accessors": accessors, "bufferViews": buffer_views, "buffers": [{"byteLength": len(blob)}]}
     header = json.dumps(gltf, separators=(",", ":")).encode()
     header += b" " * (-len(header) % 4)
     blob.extend(b"\0" * (-len(blob) % 4))
-    out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("wb") as f:
         f.write(struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(header) + 8 + len(blob)))
         f.write(struct.pack("<II", len(header), 0x4E4F534A) + header)
@@ -211,7 +258,8 @@ def main() -> int:
     args = parser.parse_args()
     meshes = build_meshes()
     triangles = write_glb(meshes, args.out)
-    print(f"wrote {args.out} ({len(meshes)} meshes, {triangles} triangles, {args.out.stat().st_size // 1024} KiB)")
+    size_kib = args.out.stat().st_size // 1024
+    print(f"wrote {args.out} ({len(meshes)} meshes, {triangles} triangles, {size_kib} KiB) and its leaf texture")
     return 0
 
 
